@@ -1,0 +1,375 @@
+"""Unit tests plus a live effectcraft-cli smoke test for 3D physics, card scene, and SVG paste."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from media_studio import effectcraft_3d, effectcraft_svg
+from media_studio.effectcraft import EFFECTCRAFT, EffectCraftRunner
+
+
+def test_sample_spring_3d_overshoots_and_settles():
+    samples = effectcraft_3d.sample_spring_3d(
+        start=[0.0, 22.0, -320.0],
+        end=[0.0, 0.0, 0.0],
+        duration=0.6,
+        fps=60.0,
+        damping=12.0,
+        stiffness=180.0,
+    )
+    assert len(samples) >= 12
+    assert samples[0]["v"] == [0.0, 22.0, -320.0]
+    assert samples[-1]["v"] == [0.0, 0.0, 0.0]
+    assert any(s["v"][2] > 0.0 for s in samples[1:-1])
+
+
+def test_build_3d_card_comp_generates_advanced3d_and_motion_blur_commands(tmp_path: Path):
+    img = tmp_path / "card.png"
+    img.write_bytes(b"png")
+    cmds = effectcraft_3d.build_3d_card_commands(
+        card_paths=[img],
+        title="Zero-latency Deploy",
+        subtitle="Instant Rollback",
+        width=1920,
+        height=1080,
+        duration=3.2,
+        fps=60.0,
+        camera_move="orbit_dolly",
+        accent_color="#8B5CF6",
+    )
+    ids = [c["id"] for c in cmds]
+    assert "comp.new" in ids
+    comp_params = next(c["params"] for c in cmds if c["id"] == "comp.new")
+    assert comp_params["renderer"] == "advanced3D"
+    assert comp_params["motionBlurSamples"] == 16
+    assert comp_params["adaptiveSampleLimit"] == 128
+    assert "layer.newCamera" in ids
+    assert "layer.newLight" in ids
+    assert "file.import" in ids
+    import_params = next(c["params"] for c in cmds if c["id"] == "file.import")
+    assert str(img) in import_params["paths"]
+    assert any(c["id"] == "layer.setSwitch" and c["params"].get("switch") == "threeD" for c in cmds)
+    assert any(
+        c["id"] == "effect.apply" and c["params"].get("effect") == "ec.generate.cclightsweep"
+        for c in cmds
+    )
+
+
+def test_paste_svg_assembly_commands_builds_shape_trim_and_extrusion():
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+        '<path d="M4 12h16M12 4v16" stroke="#fff"/>'
+        "</svg>"
+    )
+    cmds = effectcraft_svg.paste_svg_assembly_commands(
+        svg_markup=svg,
+        name="plus_icon",
+        position=[960.0, 540.0, 0.0],
+        duration=2.4,
+        stagger_delay=0.12,
+        three_d=True,
+    )
+    assert cmds[0]["id"] == "edit.pasteSvg"
+    assert any(c["id"] == "layer.addShapeItem" and c["params"].get("kind") == "trim" for c in cmds)
+    assert any(c["id"] == "layer.setSwitch" and c["params"].get("switch") == "threeD" for c in cmds)
+
+
+def test_sanitize_svg_strips_prolog_and_ensures_viewbox():
+    dirty = '<?xml version="1.0"?><!-- comment --><svg><path d="M0 0h10"/></svg>'
+    clean = effectcraft_svg.sanitize_svg_for_effectcraft(dirty)
+    assert "<?xml" not in clean
+    assert "<!--" not in clean
+    assert 'viewBox="0 0 24 24"' in clean
+
+
+def test_sanitize_svg_preserves_stroke_and_prevents_duplicate_attributes():
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+        '<path d="M4 12h16M12 4v16" stroke="#fff"/>'
+        "</svg>"
+    )
+    clean = effectcraft_svg.sanitize_svg_for_effectcraft(svg)
+    assert 'stroke="#fff"' in clean
+    assert 'fill="none"' in clean
+    # Must never duplicate stroke or fill attributes
+    assert clean.count("stroke=") == 1
+    assert clean.count("fill=") == 1
+
+
+def test_sanitize_svg_shape_defaults_rect_circle_polygon():
+    raw = (
+        '<svg viewBox="0 0 100 100">'
+        '<rect x="0" y="0" width="10" height="10"/>'
+        '<circle cx="5" cy="5" r="5"/>'
+        '<polygon points="0,0 10,0 5,10"/>'
+        "</svg>"
+    )
+    clean = effectcraft_svg.sanitize_svg_for_effectcraft(raw)
+    assert clean.count('stroke="#000000"') == 3
+    assert clean.count('fill="none"') == 3
+
+
+def test_build_3d_card_commands_fallback_when_empty():
+    cmds = effectcraft_3d.build_3d_card_commands(
+        card_paths=[],
+        title="Zero-latency Deploy",
+        subtitle="Instant Rollback",
+        width=1920,
+        height=1080,
+        duration=2.0,
+        fps=30.0,
+    )
+    ids = [c["id"] for c in cmds]
+    assert "file.import" not in ids
+    assert "layer.newSolid" in ids
+    solid_params = next(c["params"] for c in cmds if c["id"] == "layer.newSolid")
+    assert solid_params["name"] == "card-0"
+
+
+def test_paste_svg_assembly_commands_extrusion_and_spring_keys():
+    svg = '<svg viewBox="0 0 24 24"><path d="M4 12h16M12 4v16" stroke="#fff"/></svg>'
+    cmds = effectcraft_svg.paste_svg_assembly_commands(
+        svg_markup=svg,
+        name="plus_icon",
+        position=[960.0, 540.0, 0.0],
+        duration=2.0,
+        stagger_delay=0.1,
+        three_d=True,
+        extrusion=True,
+        front_color="#8B5CF6",
+        bevel_color="#A78BFA",
+        side_color="#6D28D9",
+    )
+    prop_sets = [c["params"] for c in cmds if c["id"] == "prop.set"]
+    paths = {p["path"]: p["value"] for p in prop_sets}
+    assert "geometryOptions/extrusionDepth" in paths
+    assert paths["geometryOptions/extrusionDepth"] == 12.0
+    assert "contents/front/color" in paths
+    assert len(paths["contents/front/color"]) == 4
+    assert "contents/bevel/color" in paths
+    assert "contents/side/color" in paths
+
+    shape_items = [c["params"]["kind"] for c in cmds if c["id"] == "layer.addShapeItem"]
+    assert "frontColor" in shape_items
+    assert "bevelColor" in shape_items
+    assert "sideColor" in shape_items
+
+    # Spring keyframes should be populated across scale, rotationY, and position
+    scale_keys = [
+        c for c in cmds if c["id"] == "prop.addKey" and c["params"]["path"] == "transform/scale"
+    ]
+    rot_keys = [
+        c for c in cmds if c["id"] == "prop.addKey" and c["params"]["path"] == "transform/rotationY"
+    ]
+    pos_keys = [
+        c for c in cmds if c["id"] == "prop.addKey" and c["params"]["path"] == "transform/position"
+    ]
+    assert len(scale_keys) >= 8
+    assert len(rot_keys) >= 8
+    assert len(pos_keys) >= 8
+
+
+def test_apply_solid_key_commands_emits_linearcolor_and_spill():
+    cmds = effectcraft_3d.apply_solid_key_commands(
+        Path("/tmp/clip.mov"), background="#00FF00", spill_suppression=0.6
+    )
+    effect_cmds = [c for c in cmds if c["id"] == "effect.apply"]
+    assert len(effect_cmds) == 2
+    for c in effect_cmds:
+        # effect.apply must only receive effect and layers (no color or suppression!)
+        assert set(c["params"].keys()) == {"effect", "layers"}
+
+    effects = [c["params"].get("effect") for c in effect_cmds]
+    assert "ec.key.linearcolor" in effects
+    assert "ec.key.advancedspill" in effects
+
+    prop_cmds = [c for c in cmds if c["id"] == "prop.set"]
+    paths = [c["params"]["path"] for c in prop_cmds]
+    assert "effects/#1/keyColor" in paths
+    assert "effects/#1/tolerance" in paths
+    assert "effects/#1/softness" in paths
+    assert "effects/#2/suppression" in paths
+
+
+def test_should_use_blender_stage_model_and_preset():
+    assert effectcraft_3d.should_use_blender_stage({"model_path": "/tmp/product.glb"}) is True
+    assert effectcraft_3d.should_use_blender_stage({"model_path": "/tmp/product.obj"}) is True
+    assert effectcraft_3d.should_use_blender_stage({"blender_preset": "refractive-glass"}) is True
+    assert effectcraft_3d.should_use_blender_stage({"shot_scale": "MS"}) is False
+    assert effectcraft_3d.should_use_blender_stage({}) is False
+
+
+@pytest.mark.skipif(EFFECTCRAFT is None, reason="effectcraft-cli not installed")
+def test_live_paste_svg_and_advanced3d_render(tmp_path: Path):
+    """Live smoke test: edit.pasteSvg + advanced3D + render_frame end-to-end."""
+
+    svg_markup = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+        '<path d="M4 12h16M12 4v16" stroke="#fff" stroke-width="2" fill="none"/>'
+        "</svg>"
+    )
+    commands = [
+        {
+            "id": "comp.new",
+            "params": {
+                "name": "Main",
+                "width": 1920,
+                "height": 1080,
+                "fps": 60,
+                "duration": 2.0,
+                "renderer": "advanced3D",
+                "motionBlurSamples": 16,
+                "adaptiveSampleLimit": 128,
+            },
+        },
+        {
+            "id": "comp.setSwitch",
+            "params": {"switch": "motionBlur", "value": True},
+        },
+        {
+            "id": "layer.newSolid",
+            "params": {"name": "card", "color": "#FFFFFF", "width": 400, "height": 300},
+        },
+        {
+            "id": "layer.setSwitch",
+            "params": {"layers": ["card"], "switch": "threeD", "value": True},
+        },
+        {
+            "id": "prop.set",
+            "params": {
+                "layer": "card",
+                "path": "transform/position",
+                "value": [960, 540, 0],
+            },
+        },
+        {
+            "id": "edit.pasteSvg",
+            "params": {"svg": svg_markup, "name": "plus_icon"},
+        },
+        {
+            "id": "layer.setSwitch",
+            "params": {"layers": ["plus_icon"], "switch": "threeD", "value": True},
+        },
+        {
+            "id": "prop.addKey",
+            "params": {
+                "layer": "plus_icon",
+                "path": "transform/scale",
+                "time": 0,
+                "value": [0, 0, 0],
+            },
+        },
+        {
+            "id": "prop.addKey",
+            "params": {
+                "layer": "plus_icon",
+                "path": "transform/scale",
+                "time": 1,
+                "value": [100, 100, 100],
+            },
+        },
+    ]
+
+    runner = EffectCraftRunner()
+    ecproj = tmp_path / "smoke.ecproj"
+    runner.run_commands(commands, save_as=ecproj, empty=True)
+    assert ecproj.exists()
+
+    out = tmp_path / "frame.png"
+    runner.render_frame(ecproj, out, seconds=1.0)
+    assert out.exists()
+
+    from PIL import Image
+
+    with Image.open(out).convert("RGBA") as im:
+        assert im.size == (1920, 1080)
+        alpha_extrema = im.getextrema()[3]
+        assert alpha_extrema[1] > 0  # some opaque pixels present
+
+
+@pytest.mark.skipif(EFFECTCRAFT is None, reason="effectcraft-cli not installed")
+def test_live_render_3d_card_scene(tmp_path: Path):
+    """Live test: render_3d_card_scene with real imported card PNG."""
+    from PIL import Image
+
+    png_path = tmp_path / "card.png"
+    Image.new("RGBA", (320, 240), (200, 60, 60, 255)).save(png_path)
+
+    out_mov = tmp_path / "card_scene.mov"
+    rendered = effectcraft_3d.render_3d_card_scene(
+        [png_path],
+        out_mov,
+        title="Zero-latency Deploy",
+        subtitle="Instant Rollback",
+        duration=0.4,
+        render_fps=15.0,
+    )
+    assert rendered == out_mov
+    assert out_mov.exists()
+    assert out_mov.stat().st_size > 0
+
+
+@pytest.mark.skipif(EFFECTCRAFT is None, reason="effectcraft-cli not installed")
+def test_live_render_svg_assembly_comp_with_extrusion(tmp_path: Path):
+    """Live test: render_svg_assembly_comp with stroke, extrusion, and spring entrance."""
+    svg_markup = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+        '<path d="M4 12h16M12 4v16" stroke="#fff"/>'
+        "</svg>"
+    )
+    out_mov = tmp_path / "svg_assembly.mov"
+    rendered = effectcraft_svg.render_svg_assembly_comp(
+        svg_markup,
+        out_mov,
+        duration=0.4,
+        stagger_delay=0.05,
+        extrusion=True,
+        front_color="#8B5CF6",
+        bevel_color="#A78BFA",
+        side_color="#6D28D9",
+        render_fps=15.0,
+    )
+    assert rendered == out_mov
+    assert out_mov.exists()
+    assert out_mov.stat().st_size > 0
+
+
+@pytest.mark.skipif(EFFECTCRAFT is None, reason="effectcraft-cli not installed")
+def test_live_apply_solid_key_commands(tmp_path: Path):
+    """Live test: effectcraft-cli executes solid key and spill suppression cleanly."""
+    runner = EffectCraftRunner()
+    ecproj = tmp_path / "solid_key.ecproj"
+    cmds = [
+        {
+            "id": "comp.new",
+            "params": {
+                "name": "Main",
+                "width": 1920,
+                "height": 1080,
+                "fps": 30,
+                "duration": 1.0,
+            },
+        },
+        {
+            "id": "layer.newSolid",
+            "params": {
+                "name": "greenscreen",
+                "color": "#00FF00",
+                "width": 1920,
+                "height": 1080,
+            },
+        },
+        *effectcraft_3d.apply_solid_key_commands(
+            "greenscreen", background="#00FF00", spill_suppression=0.5
+        ),
+    ]
+
+    runner.run_commands(cmds, save_as=ecproj, empty=True)
+    assert ecproj.exists()
+
+    out_frame = tmp_path / "keyed_frame.png"
+    runner.render_frame(ecproj, out_frame, seconds=0.1)
+    assert out_frame.exists()
+    assert out_frame.stat().st_size > 0
