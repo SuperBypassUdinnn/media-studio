@@ -8,6 +8,7 @@ via FFmpeg / ffprobe and optional librosa.
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import subprocess
 from pathlib import Path
@@ -74,15 +75,34 @@ def normalize_loudness(
     except (ValueError, KeyError) as exc:
         raise AudioError(f"Pass 1 loudnorm parse failed: {exc}") from exc
 
-    filter_str = (
-        f"loudnorm=I={target_lufs}:TP={target_tp}:LRA={target_lra}"
-        f":measured_I={m['input_i']}"
-        f":measured_TP={m['input_tp']}"
-        f":measured_LRA={m['input_lra']}"
-        f":measured_thresh={m['input_thresh']}"
-        f":offset={m['target_offset']}"
-        f":linear=true:print_format=none"
+    measured = (
+        m.get("input_i"),
+        m.get("input_tp"),
+        m.get("input_lra"),
+        m.get("input_thresh"),
+        m.get("target_offset"),
     )
+    try:
+        numeric = tuple(float(value) for value in measured)
+    except (TypeError, ValueError) as exc:
+        raise AudioError(f"Pass 1 loudnorm measurement invalid: {exc}") from exc
+
+    if all(math.isfinite(value) for value in numeric):
+        filter_str = (
+            f"loudnorm=I={target_lufs}:TP={target_tp}:LRA={target_lra}"
+            f":measured_I={numeric[0]}"
+            f":measured_TP={numeric[1]}"
+            f":measured_LRA={numeric[2]}"
+            f":measured_thresh={numeric[3]}"
+            f":offset={numeric[4]}"
+            f":linear=true:print_format=none"
+        )
+    else:
+        # A silent track measures -inf; use dynamic single-pass normalization.
+        filter_str = (
+            f"loudnorm=I={target_lufs}:TP={target_tp}:LRA={target_lra}"
+            ":linear=false:print_format=none"
+        )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     _run(
         [
@@ -198,10 +218,16 @@ def analyze_rhythm(
             phase = min(range(len(beats)), key=lambda i: abs(beats[i] - highest_window_start)) % 4
             downbeats = [round(float(t), 4) for t in beats[phase::4]]
 
+        beat_details, phrase_boundaries = _classify_beats_and_phrases(
+            y, sr, beats, downbeats, energy, window, duration, np
+        )
+
         return {
             "bpm": round(bpm, 2),
             "beats": beats,
             "downbeats": downbeats,
+            "beat_details": beat_details,
+            "phrase_boundaries": phrase_boundaries,
             "energy": energy,
             "window": float(window),
             "duration": duration,
@@ -211,6 +237,76 @@ def analyze_rhythm(
         raise
     except Exception as error:
         raise AudioError(f"rhythm analysis failed for {audio_path}: {error}") from error
+
+
+def _classify_beats_and_phrases(
+    y: object,
+    sr: int,
+    beats: list[float],
+    downbeats: list[float],
+    energy: list[float],
+    window: float,
+    duration: float,
+    np: object,
+) -> tuple[list[dict[str, object]], list[float]]:
+    """Compute per-beat strength/band character and major musical phrase boundaries."""
+    if not beats:
+        return [], []
+
+    downbeat_set = set(downbeats)
+    rms_vals: list[float] = []
+    band_stats: list[tuple[float, float]] = []
+    for bt in beats:
+        i0 = max(0, int((bt - 0.03) * sr))
+        i1 = min(len(y), int((bt + 0.08) * sr))  # type: ignore[arg-type]
+        seg = y[i0:i1]  # type: ignore[index]
+        if len(seg) < 16:
+            rms_vals.append(0.0)
+            band_stats.append((0.33, 0.33))
+            continue
+        rms = float(np.sqrt(np.mean(seg * seg)))
+        rms_vals.append(rms)
+        win_fn = np.hanning(len(seg))
+        spec = np.abs(np.fft.rfft(seg * win_fn)) ** 2
+        freqs = np.fft.rfftfreq(len(seg), 1.0 / sr)
+        total_e = float(np.sum(spec)) + 1e-12
+        low_r = float(np.sum(spec[freqs < 180.0])) / total_e
+        high_r = float(np.sum(spec[freqs > 2200.0])) / total_e
+        band_stats.append((low_r, high_r))
+
+    p95 = float(np.percentile(rms_vals, 95)) if rms_vals else 1.0
+    norm_ref = max(p95, 1e-6)
+    details: list[dict[str, object]] = []
+    for bt, rms, (low_r, high_r) in zip(beats, rms_vals, band_stats, strict=True):
+        strength = round(min(1.0, rms / norm_ref), 3)
+        is_db = bt in downbeat_set
+        if (is_db and strength >= 0.45) or (strength >= 0.72 and low_r >= 0.30):
+            char = "heavy"
+        elif strength >= 0.35:
+            char = "mid"
+        else:
+            char = "light"
+        details.append(
+            {
+                "t": bt,
+                "strength": strength,
+                "low_ratio": round(low_r, 3),
+                "high_ratio": round(high_r, 3),
+                "character": char,
+                "is_downbeat": is_db,
+            }
+        )
+
+    phrases: list[float] = [downbeats[0]] if downbeats else [beats[0]]
+    if len(downbeats) >= 2 and energy:
+        for db in downbeats[1:]:
+            w_idx = min(len(energy) - 1, max(0, int(db / window)))
+            prev_idx = max(0, w_idx - 1)
+            prev_e = max(energy[prev_idx], 1e-6)
+            delta = abs(energy[w_idx] - energy[prev_idx]) / prev_e
+            if delta >= 0.25 and (db - phrases[-1]) >= 1.5:
+                phrases.append(db)
+    return details, phrases
 
 
 def _ffmpeg_beat_fallback(

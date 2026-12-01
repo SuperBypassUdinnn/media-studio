@@ -104,7 +104,10 @@ def media_sources(tmp_path: Path) -> dict[str, Path]:
 
 
 @pytest.fixture
-def project_root(tmp_path: Path, media_sources: dict[str, Path]) -> Path:
+def project_root(
+    tmp_path: Path, media_sources: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    monkeypatch.setattr(video, "SCRATCH_ROOT", tmp_path / "scratch")
     root = scaffold_project("video-demo", root=tmp_path).path
     project = load_project(root)
     classes = {
