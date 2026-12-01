@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from types import ModuleType
 
-from . import freesound, internet_archive, jamendo, met, openverse, pixabay, wikimedia
+from . import freesound, iconify, internet_archive, jamendo, met, openverse, pixabay, wikimedia
 
 # Keyless clients first: they answer without credentials, so a search never depends on a key.
 CLIENTS: tuple[ModuleType, ...] = (
@@ -20,6 +20,7 @@ CLIENTS: tuple[ModuleType, ...] = (
     freesound,
     jamendo,
     openverse,
+    iconify,
 )
 
 

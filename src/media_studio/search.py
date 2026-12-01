@@ -24,7 +24,7 @@ from .sources.base import (
     http_fetch,
 )
 
-SEARCH_KINDS = ("image", "video", "audio", "music")
+SEARCH_KINDS = ("image", "video", "audio", "music", "svg")
 SEARCH_DIRECTORY = Path("~/.cache/media-studio/searches")
 SLUG = re.compile(r"[^a-z0-9]+")
 
@@ -89,20 +89,32 @@ class SearchOutcome:
         return "\n".join(lines)
 
 
-def rank_candidates(candidates: list[Candidate], query: str) -> list[Candidate]:
-    """Order candidates by licence, then query overlap in the title, then stability."""
+def rank_candidates(
+    candidates: list[Candidate], query: str, prefer_svg: bool = False
+) -> list[Candidate]:
+    """Order candidates by licence, then SVG preference, then query overlap in the title.
+
+    When ``prefer_svg`` is true (auto-enabled for ``kind == "svg"``), SVG candidates rank
+    ahead of bitmap candidates within the same licence tier.
+    """
 
     words = {word for word in SLUG.split(query.lower()) if word}
 
-    def sort_key(candidate: Candidate) -> tuple[int, int, int, str]:
+    def is_svg(candidate: Candidate) -> bool:
+        return (candidate.download_url or "").lower().endswith(".svg") or candidate.extra.get(
+            "mime", ""
+        ).lower() == "image/svg+xml"
+
+    def sort_key(candidate: Candidate) -> tuple[int, int, int, int, str]:
         info = classify_license(candidate.license_text)
         licence_rank = LICENCE_RANK.get(info.spdx, 1) if info else 3
         if info and not info.commercial_ok:
             licence_rank = 4
+        svg_penalty = 0 if (prefer_svg and is_svg(candidate)) else 1
         title_words = set(SLUG.split(candidate.title.lower()))
         overlap = len(words & title_words)
         direct = 0 if candidate.download_url else 1
-        return (licence_rank, -overlap, direct, candidate.title.lower())
+        return (licence_rank, svg_penalty, -overlap, direct, candidate.title.lower())
 
     return sorted(candidates, key=sort_key)
 
@@ -133,9 +145,12 @@ def run_search(
     sources: tuple[str, ...] = (),
     fetch: Fetcher = http_fetch,
     include_unlicensed: bool = False,
+    prefer_svg: bool = False,
 ) -> SearchOutcome:
     """Search every matching source, keeping one report per source."""
 
+    if kind == "svg":
+        prefer_svg = True
     if kind not in SEARCH_KINDS:
         raise SearchError(f"unknown class {kind!r}; use one of {', '.join(SEARCH_KINDS)}")
     clients = clients_for(kind, sources)
@@ -167,7 +182,7 @@ def run_search(
         query=query,
         kind=kind,
         searched_at=datetime.now(UTC).replace(microsecond=0).isoformat(),
-        candidates=tuple(rank_candidates(dedupe_candidates(kept), query)),
+        candidates=tuple(rank_candidates(dedupe_candidates(kept), query, prefer_svg=prefer_svg)),
         reports=tuple(reports),
         hidden_unlicensed=hidden if not include_unlicensed else 0,
     )

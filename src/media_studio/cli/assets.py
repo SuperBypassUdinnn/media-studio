@@ -80,6 +80,12 @@ def register_assets_parser(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="also list candidates whose licence is unknown",
     )
+    search.add_argument(
+        "--format",
+        choices=("any", "svg"),
+        default="any",
+        help="result shape: any media, or SVG-first (default any)",
+    )
     search.set_defaults(func=cmd_assets_search)
 
     pull = assets_sub.add_parser("pull", help="stage one candidate from a saved search")
@@ -169,12 +175,17 @@ def cmd_assets_search(args: argparse.Namespace) -> int:
 
     search_fn = resolve_monkeypatchable("run_search", run_search)
     try:
+        search_kwargs: dict[str, object] = {
+            "limit": args.limit,
+            "sources": tuple(args.source),
+            "include_unlicensed": args.include_unlicensed,
+        }
+        if getattr(args, "format", "any") == "svg":
+            search_kwargs["prefer_svg"] = True
         outcome = search_fn(
             args.query,
             args.class_name,
-            limit=args.limit,
-            sources=tuple(args.source),
-            include_unlicensed=args.include_unlicensed,
+            **search_kwargs,
         )
     except SearchError as error:
         print(f"error: {error}", file=sys.stderr)

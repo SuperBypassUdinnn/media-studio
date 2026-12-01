@@ -79,6 +79,8 @@ def router(*fail_hosts: str) -> Callable[[str], bytes]:
             return fixture("freesound.json")
         if "api.jamendo.com" in url:
             return fixture("jamendo.json")
+        if "api.iconify.design/search" in url:
+            return fixture("iconify_search.json")
         raise SourceError(f"unexpected url: {url}")
 
     return fetch
@@ -155,6 +157,7 @@ def test_registry_names_and_kind_support() -> None:
         "freesound",
         "jamendo",
         "openverse",
+        "iconify",
     )
     assert [module.NAME for module in clients_for("image")] == [
         "met",
@@ -162,6 +165,7 @@ def test_registry_names_and_kind_support() -> None:
         "internet_archive",
         "pixabay",
         "openverse",
+        "iconify",
     ]
     assert [module.NAME for module in clients_for("video")] == [
         "wikimedia",
