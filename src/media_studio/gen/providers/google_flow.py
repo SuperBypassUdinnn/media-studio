@@ -18,9 +18,10 @@ from pathlib import Path
 
 import httpx
 
+from media_studio.gen.flow_browser import FlowBrowserDriver, has_valid_profile_dir
 from media_studio.gen.flow_quota import FlowAccountManager, FlowCreditStore
 
-from ..base import GenerateOutput, GenProvider, ProviderQuotaError
+from ..base import GenerateOutput, GenProvider, ProviderQuotaError, ProviderUnavailable
 
 FLOW_BASE = "https://flow.googleapis.com/v1"
 
@@ -78,8 +79,11 @@ class GoogleFlowProvider(GenProvider):
         self._credit_store = credit_store or FlowCreditStore()
 
     def available(self) -> bool:
-        """True when at least one account is configured (or session credentials exist)."""
-        return bool(self._account_manager.accounts())
+        """True when at least one enabled account has a browser session or token."""
+        return any(
+            bool(acct.token) or has_valid_profile_dir(acct.profile_dir)
+            for acct in self._account_manager.accounts()
+        )
 
     def generates(self, kind: str) -> bool:
         return kind in ("image", "video")
@@ -122,8 +126,24 @@ class GoogleFlowProvider(GenProvider):
         return response.content
 
     def _generate_image(
-        self, account, prompt: str, size: str, seed, references: list, wire_key: str
+        self,
+        account,
+        prompt: str,
+        size: str,
+        seed,
+        references: list,
+        wire_key: str,
+        model_name: str = IMAGE_MODEL,
     ) -> bytes:
+        if getattr(account, "profile_dir", "") and not getattr(account, "token", ""):
+            return FlowBrowserDriver().generate_image(
+                account,
+                prompt,
+                size=size,
+                seed=seed,
+                references=references,
+                model_name=model_name,
+            )
         payload = {
             "model": wire_key,
             "prompt": prompt,
@@ -134,8 +154,26 @@ class GoogleFlowProvider(GenProvider):
         return self._request(account, "POST", "/models/generate-image", payload)
 
     def _generate_video(
-        self, account, prompt: str, wire_key: str, duration: float, fps: int, resolution: str, seed
+        self,
+        account,
+        prompt: str,
+        wire_key: str,
+        duration: float,
+        fps: int,
+        resolution: str,
+        seed,
+        model_name: str = VIDEO_MODEL,
     ) -> bytes:
+        if getattr(account, "profile_dir", "") and not getattr(account, "token", ""):
+            return FlowBrowserDriver().generate_video(
+                account,
+                prompt,
+                model_name=model_name,
+                duration=duration,
+                fps=fps,
+                resolution=resolution,
+                seed=seed,
+            )
         payload = {
             "model": wire_key,
             "prompt": prompt,
@@ -162,26 +200,50 @@ class GoogleFlowProvider(GenProvider):
         wire_key = IMAGE_WIRE_KEYS.get(selected_model, IMAGE_WIRE_KEY)
         cost = self._credit_store.cost(selected_model)
         excluded: set[str] = set()
-        account = self._select_account(cost, excluded, allow_monthly_pool=False)
-        if account is None:
-            raise ProviderQuotaError(
-                "google_flow: no account with sufficient credit for image generation"
-            )
-        try:
-            image_bytes = self._generate_image(
-                account, prompt, size, seed, list(references), wire_key
-            )
-        except ProviderQuotaError:
-            excluded.add(account.id)
+        last_error: Exception | None = None
+        max_attempts = min(4, max(1, len(self._account_manager.accounts())))
+        for _ in range(max_attempts):
             account = self._select_account(cost, excluded, allow_monthly_pool=False)
             if account is None:
-                raise
-            image_bytes = self._generate_image(
-                account, prompt, size, seed, list(references), wire_key
+                break
+            try:
+                image_bytes = self._generate_image(
+                    account,
+                    prompt,
+                    size,
+                    seed,
+                    list(references),
+                    wire_key,
+                    model_name=selected_model,
+                )
+                break
+            except (ProviderQuotaError, ProviderUnavailable) as exc:
+                last_error = exc
+                excluded.add(account.id)
+                continue
+        else:
+            account = None
+        if account is None:
+            if last_error is not None:
+                raise last_error
+            raise ProviderQuotaError(
+                "google_flow: no account with sufficient credit for image generation"
             )
         self._credit_store.record_spend(
             account.id, cost, selected_model, pool="daily", tier=account.tier
         )
+        if output.suffix.lower() == ".png" and not image_bytes.startswith(b"\x89PNG"):
+            try:
+                import io
+
+                from PIL import Image
+
+                buf = io.BytesIO()
+                Image.open(io.BytesIO(image_bytes)).convert("RGBA").save(buf, format="PNG")
+                image_bytes = buf.getvalue()
+            except Exception:
+                pass
+        output.parent.mkdir(parents=True, exist_ok=True)
         output.write_bytes(image_bytes)
         return GenerateOutput(model=selected_model, seed=seed, references=tuple(references))
 
@@ -204,15 +266,23 @@ class GoogleFlowProvider(GenProvider):
             ),
         ):
             excluded: set[str] = set()
-            for _ in range(max(1, len(self._account_manager.accounts()))):
+            max_attempts = min(3, max(1, len(self._account_manager.accounts())))
+            for _ in range(max_attempts):
                 account = self._select_account(cost, excluded, allow_monthly_pool=False)
                 if account is None:
                     break
                 try:
                     video_bytes = self._generate_video(
-                        account, prompt, wire_key, duration, fps, resolution, seed
+                        account,
+                        prompt,
+                        wire_key,
+                        duration,
+                        fps,
+                        resolution,
+                        seed,
+                        model_name=model,
                     )
-                except ProviderQuotaError:
+                except (ProviderQuotaError, ProviderUnavailable):
                     excluded.add(account.id)
                     account = None
                     continue

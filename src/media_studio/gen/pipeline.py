@@ -463,6 +463,7 @@ def generate_asset(
     max_gen_calls: int = 6,
     quota_store: QuotaStore | None = None,
     allow_keyless: bool = True,
+    preferred_provider: str | None = None,
 ) -> GenResult:
     """Generate one asset, cascading through free-quota providers then deterministic fallback.
 
@@ -478,6 +479,10 @@ def generate_asset(
         quota_store = QuotaStore()
 
     providers = [p for p in default_providers() if allow_keyless or p.name != "keyless"]
+    if preferred_provider:
+        providers = [p for p in providers if p.name == preferred_provider] + [
+            p for p in providers if p.name != preferred_provider
+        ]
     spent = 0
     kind = request.kind
     max_daily = max(max_gen_calls, DEFAULT_DAILY_CAP)
