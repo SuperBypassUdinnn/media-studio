@@ -111,7 +111,7 @@ def compute_scene_cache_key(project: Project, scene: SceneNode, *, aspect: str, 
 SCHEMA_PATH = Path(__file__).resolve().parent.parent.parent / "schemas" / "scene-graph.schema.json"
 
 #: Engines declared by the scene-graph schema, in canonical order.
-VALID_ENGINES = ("blender-3d", "effectcraft", "html-motion", "remotion", "flow-gen", "composite")
+VALID_ENGINES = ("blender-3d", "effectcraft", "html-motion", "flow-gen", "composite")
 
 
 def _load_valid_engines() -> tuple[str, ...]:

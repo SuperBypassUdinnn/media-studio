@@ -61,7 +61,6 @@ def main() -> int:
             "tests/test_critique_artifact_backed.py",
             "tests/test_critique_dual_gate.py",
             "tests/test_storyboard_multi_engine.py",
-            "tests/test_remotion_pilot.py",
             "tests/test_sfx_world_class.py",
             "tests/test_stage_and_typography_3d.py",
             "tests/test_main.py",

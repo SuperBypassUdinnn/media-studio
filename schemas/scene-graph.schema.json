@@ -49,7 +49,7 @@
           },
           "engine": {
             "type": "string",
-            "enum": ["blender-3d", "effectcraft", "html-motion", "remotion", "flow-gen", "composite"],
+            "enum": ["blender-3d", "effectcraft", "html-motion", "flow-gen", "composite"],
             "description": "Render engine that produces this scene's clip."
           },
           "shot_scale": {

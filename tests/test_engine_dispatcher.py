@@ -12,7 +12,7 @@ from media_studio.scene_graph import (
     validate_scene_graph_schema,
 )
 
-VALID_ENGINES = ("blender-3d", "effectcraft", "html-motion", "remotion", "flow-gen", "composite")
+VALID_ENGINES = ("blender-3d", "effectcraft", "html-motion", "flow-gen", "composite")
 
 
 def _make_project() -> MagicMock:
