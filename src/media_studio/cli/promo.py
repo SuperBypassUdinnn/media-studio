@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +49,24 @@ def register_promo_parser(subparsers: argparse._SubParsersAction) -> None:
         type=Path,
         default=None,
         help="output path for promo-plan.json (default: <project>/out/promo/promo-plan.json)",
+    )
+    plan_parser.add_argument(
+        "--audio-mode",
+        choices=["vo+bgm", "bgm-only"],
+        default="vo+bgm",
+        help="audio track mode: vo+bgm or bgm-only (default: vo+bgm)",
+    )
+    plan_parser.add_argument(
+        "--style",
+        choices=["motion", "narrative", "education", "storytelling"],
+        default="motion",
+        help="presentation style: motion, narrative, education, storytelling (default: motion)",
+    )
+    plan_parser.add_argument(
+        "--composer",
+        choices=["v1", "v2"],
+        default="v1",
+        help="composer engine version: v1 or v2 (default: v1)",
     )
     plan_parser.set_defaults(func=cmd_promo_plan)
 
@@ -95,6 +114,12 @@ def register_promo_parser(subparsers: argparse._SubParsersAction) -> None:
         "--beat",
         default=None,
         help="beat index(es) to (re)render: --beat 2, --beat 0,2, or --beat 1-3",
+    )
+    render_parser.add_argument(
+        "--composer",
+        choices=["v1", "v2"],
+        default=None,
+        help="composer engine override: v1 or v2 (default: from plan)",
     )
     render_parser.set_defaults(func=cmd_promo_render)
 
@@ -194,6 +219,9 @@ def cmd_promo_plan(args: argparse.Namespace) -> int:
             aspects=aspects,
             out_path=out_path,
             target_duration=args.duration,
+            audio_mode=getattr(args, "audio_mode", "vo+bgm"),
+            promo_style=getattr(args, "style", "motion"),
+            composer=getattr(args, "composer", "v1"),
         )
     except (PromoError, ManifestError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
@@ -211,6 +239,8 @@ def cmd_promo_render(args: argparse.Namespace) -> int:
         project = load_project(args.project)
         plan_path = args.plan or (project.root / "out" / "promo" / "promo-plan.json")
         plan = load_promo_plan(plan_path)
+        if getattr(args, "composer", None):
+            plan = replace(plan, composer=args.composer)
         deliverables = _split_csv(args.deliverables)
         beats = _parse_beats(args.beat)
         result = render_promo(

@@ -150,10 +150,15 @@ def _srt_to_words(srt_text: str) -> list[CaptionWord]:
     return words
 
 
-def _group_punctuation(words: list[CaptionWord]) -> list[list[CaptionWord]]:
+def _group_punctuation(
+    words: list[CaptionWord], *, gap_break_sec: float = 0.35
+) -> list[list[CaptionWord]]:
     groups: list[list[CaptionWord]] = []
     current: list[CaptionWord] = []
     for word in words:
+        if current and (word.start - current[-1].end) >= gap_break_sec:
+            groups.append(current)
+            current = []
         current.append(word)
         if word.word.rstrip(".,;:!?") != word.word or word.word.endswith((".", "?", "!")):
             groups.append(current)

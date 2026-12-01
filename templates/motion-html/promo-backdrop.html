@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Promo Motion Backdrop</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: var(--primary, #080B11);
+    font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  }
+  #root {
+    width: 100%; height: 100%; position: relative; overflow: hidden;
+    background: radial-gradient(circle at 50% 42%, var(--secondary, #1E293B) 0%, var(--primary, #080B11) 78%);
+  }
+  .grid {
+    position: absolute; inset: -10%;
+    background-image:
+      linear-gradient(to right, rgba(255,255,255,0.035) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255,255,255,0.035) 1px, transparent 1px);
+    background-size: 6vmin 6vmin;
+    mask-image: radial-gradient(ellipse 75% 65% at 50% 48%, black 20%, transparent 80%);
+    -webkit-mask-image: radial-gradient(ellipse 75% 65% at 50% 48%, black 20%, transparent 80%);
+  }
+  .orb {
+    position: absolute; border-radius: 50%; filter: blur(9vmin); pointer-events: none;
+  }
+  .orb-a {
+    width: 72vmin; height: 72vmin;
+    background: radial-gradient(circle, rgba(var(--accent-rgb, 139, 92, 246), 0.42) 0%, transparent 70%);
+  }
+  .orb-b {
+    width: 58vmin; height: 58vmin;
+    background: radial-gradient(circle, rgba(var(--accent-rgb, 139, 92, 246), 0.28) 0%, transparent 72%);
+  }
+  .sweep {
+    position: absolute; top: -30%; left: -40%; width: 55%; height: 160%;
+    background: linear-gradient(90deg, transparent 0%, rgba(var(--accent-rgb, 139, 92, 246), 0.14) 50%, transparent 100%);
+    transform: rotate(22deg);
+    pointer-events: none;
+  }
+  .arc {
+    position: absolute; left: 50%; top: 50%;
+    width: 88vmin; height: 88vmin; border-radius: 50%;
+    border: 1.5px solid rgba(var(--accent-rgb, 139, 92, 246), 0.22);
+    box-shadow: 0 0 6vmin rgba(var(--accent-rgb, 139, 92, 246), 0.12);
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+  }
+  .lockup {
+    position: absolute; left: 50%;
+    transform: translate(-50%, -50%);
+    display: none; align-items: center; gap: 2.2vmin;
+    padding: 1.6vmin 3.2vmin;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.72);
+    border: 1px solid rgba(var(--accent-rgb, 139, 92, 246), 0.45);
+    box-shadow: 0 18px 42px -12px rgba(0, 0, 0, 0.55);
+    z-index: 20;
+  }
+  .lockup.light {
+    background: rgba(255, 255, 255, 0.88);
+    box-shadow: 0 18px 42px -12px rgba(15, 23, 42, 0.18);
+  }
+  .lockup.hero {
+    flex-direction: column;
+    gap: 2.2vmin;
+    padding: 3.4vmin 5vmin;
+    border-radius: 3.4vmin;
+    background: rgba(15, 23, 42, 0.65);
+  }
+  .lockup.hero.light {
+    background: rgba(255, 255, 255, 0.90);
+  }
+  .lockup img {
+    width: 4.8vmin; height: 4.8vmin; object-fit: contain; display: block;
+  }
+  .lockup.hero img {
+    width: 11vmin; height: 11vmin;
+    filter: drop-shadow(0 0 2.4vmin rgba(var(--accent-rgb, 139, 92, 246), 0.45));
+  }
+  .lockup span {
+    font-size: 3vmin; font-weight: 800; letter-spacing: 0.04em;
+    color: var(--ink, #F8FAFC); white-space: nowrap;
+  }
+  .lockup.hero span {
+    font-size: 5vmin; letter-spacing: -0.02em;
+  }
+</style>
+</head>
+<body>
+<div id="root">
+  <div class="grid" id="grid"></div>
+  <div class="arc" id="arc"></div>
+  <div class="orb orb-a" id="orbA"></div>
+  <div class="orb orb-b" id="orbB"></div>
+  <div class="sweep" id="sweep"></div>
+  <div class="lockup" id="lockup">
+    <img id="logoImg" alt="brand logo" />
+    <span id="brandName"></span>
+  </div>
+</div>
+<script>
+(function () {
+  const root = document.getElementById('root');
+  const grid = document.getElementById('grid');
+  const arc = document.getElementById('arc');
+  const orbA = document.getElementById('orbA');
+  const orbB = document.getElementById('orbB');
+  const sweep = document.getElementById('sweep');
+  const lockup = document.getElementById('lockup');
+  const logoImg = document.getElementById('logoImg');
+  const brandName = document.getElementById('brandName');
+
+  function hexToRgbStr(hex, fallback) {
+    try {
+      const c = String(hex || '').replace('#', '');
+      if (c.length === 6) {
+        return [parseInt(c.slice(0,2),16), parseInt(c.slice(2,4),16), parseInt(c.slice(4,6),16)].join(',');
+      }
+    } catch (e) {}
+    return fallback;
+  }
+
+  function applyParams(params) {
+    if (!params) return;
+    const p = (k, d) => (params[k] !== undefined && params[k] !== null) ? params[k] : d;
+    const primary = p('primary', '#080B11');
+    const secondary = p('secondary', '#1E293B');
+    const accent = p('accent', '#8B5CF6');
+    const ink = p('ink', '#F8FAFC');
+    const theme = p('theme', 'dark');
+
+    document.body.style.background = primary;
+    root.style.setProperty('--primary', primary);
+    root.style.setProperty('--secondary', secondary);
+    root.style.setProperty('--accent', accent);
+    root.style.setProperty('--ink', ink);
+    root.style.setProperty('--accent-rgb', hexToRgbStr(accent, '139,92,246'));
+
+    if (theme === 'light') {
+      root.style.background = `radial-gradient(circle at 50% 42%, #ffffff 0%, ${primary} 82%)`;
+      grid.style.backgroundImage =
+        'linear-gradient(to right, rgba(15,23,42,0.05) 1px, transparent 1px),' +
+        'linear-gradient(to bottom, rgba(15,23,42,0.05) 1px, transparent 1px)';
+      lockup.classList.add('light');
+    } else {
+      root.style.background = `radial-gradient(circle at 50% 42%, ${secondary} 0%, ${primary} 78%)`;
+      lockup.classList.remove('light');
+    }
+
+    const mode = p('lockup_mode', 'none');
+    const uri = p('logo_uri', '');
+    const title = p('brand_title', '');
+    if (mode !== 'none' && (uri || title)) {
+      lockup.style.display = 'flex';
+      if (uri) {
+        logoImg.src = uri;
+        logoImg.style.display = 'block';
+      } else {
+        logoImg.style.display = 'none';
+      }
+      brandName.textContent = title;
+      brandName.style.display = title ? 'block' : 'none';
+      if (mode === 'cta') {
+        lockup.classList.add('hero');
+        lockup.style.top = '32%';
+      } else {
+        lockup.classList.remove('hero');
+        lockup.style.top = '15%';
+      }
+    } else {
+      lockup.style.display = 'none';
+    }
+  }
+
+  window.__msSeek = function (timeSec, frameIndex, totalFrames, params) {
+    applyParams(params);
+    const progress = totalFrames > 1 ? frameIndex / (totalFrames - 1) : 0;
+    const t = timeSec || 0;
+
+    // Continuous smooth orbital motion so every frame has subtle energy (no static hold).
+    const ax = 50 + Math.sin(t * 1.15) * 24;
+    const ay = 42 + Math.cos(t * 0.95) * 20;
+    orbA.style.left = ax + '%';
+    orbA.style.top = ay + '%';
+    orbA.style.transform = 'translate(-50%, -50%) scale(' + (1 + 0.14 * Math.sin(t * 1.4)) + ')';
+
+    const bx = 50 + Math.cos(t * 0.85 + 1.4) * 28;
+    const by = 56 + Math.sin(t * 1.1 + 0.7) * 22;
+    orbB.style.left = bx + '%';
+    orbB.style.top = by + '%';
+    orbB.style.transform = 'translate(-50%, -50%) scale(' + (1 + 0.12 * Math.cos(t * 1.2)) + ')';
+
+    // Diagonal light sweep moving continuously left -> right.
+    const sweepLeft = -45 + progress * 170;
+    sweep.style.left = sweepLeft + '%';
+
+    // Architectural grid drift + breathing ring.
+    const gx = Math.sin(t * 0.7) * 18;
+    const gy = -t * 14;
+    grid.style.transform = `translate(${gx}px, ${gy % 48}px)`;
+    const arcScale = 0.92 + progress * 0.22;
+    arc.style.transform = `translate(-50%, -50%) scale(${arcScale})`;
+    arc.style.opacity = String(0.35 + 0.25 * Math.sin(t * 1.8));
+
+    if (lockup.style.display === 'flex') {
+      const enter = Math.min(1, progress / 0.18);
+      const ease = 1 - Math.pow(1 - enter, 3);
+      const floatY = Math.sin(t * 2.2) * 5;
+      lockup.style.opacity = String(ease);
+      lockup.style.transform = `translate(-50%, calc(-50% + ${floatY}px)) scale(${0.85 + 0.15 * ease})`;
+    }
+  };
+})();
+</script>
+</body>
+</html>

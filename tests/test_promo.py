@@ -186,7 +186,13 @@ def test_plan_promo_decomposes_beats_injects_references_and_saves(tmp_path: Path
         "Teams ship 4x faster with broadcast loudness. "
         "Try Media Studio today."
     )
-    plan = plan_promo(project, script=script, out_path=plan_path, target_duration=30.0)
+    plan = plan_promo(
+        project,
+        script=script,
+        out_path=plan_path,
+        target_duration=30.0,
+        allow_video_gen=True,
+    )
 
     assert isinstance(plan, PromoPlan)
     assert plan.project_slug == "demo-promo"
