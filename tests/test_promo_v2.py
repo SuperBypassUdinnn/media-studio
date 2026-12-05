@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -21,6 +22,24 @@ from media_studio.promo import (
 )
 from media_studio.promo_v2 import render_promo_v2
 from media_studio.tts import TtsResult, WordTiming
+
+
+def _engine_available(*names: str) -> bool:
+    """Return True when one of the given engine binaries is on PATH."""
+
+    return any(shutil.which(name) is not None for name in names)
+
+
+# The full-render tests drive real FilmCraft and EffectCraft subprocesses, so they need
+# both host binaries. The conftest stubs the binaries to /bin/true when absent, which is
+# enough for Python-side logic but cannot produce a real render.
+NEEDS_RENDER_ENGINES = pytest.mark.skipif(
+    not (
+        _engine_available("filmcraft-cli", "filmcraft")
+        and _engine_available("effectcraft-cli", "effectcraft")
+    ),
+    reason="full promo render needs filmcraft-cli and effectcraft-cli",
+)
 
 
 def _make_v2_project(tmp_path: Path, slug: str = "v2-demo") -> Path:
@@ -130,6 +149,7 @@ def test_promo_v2_render_gated_when_auto_is_false(tmp_path: Path) -> None:
     assert result.deliverables == {}
 
 
+@NEEDS_RENDER_ENGINES
 def test_promo_v2_bgm_only_assembly_and_export(tmp_path: Path) -> None:
     root = _make_v2_project(tmp_path)
     project = load_project(root)
@@ -172,6 +192,7 @@ def test_promo_v2_bgm_only_assembly_and_export(tmp_path: Path) -> None:
     assert otio_path.is_file()
 
 
+@NEEDS_RENDER_ENGINES
 def test_promo_v2_vo_plus_bgm_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _make_v2_project(tmp_path)
     project = load_project(root)
@@ -375,6 +396,7 @@ def test_promo_v2_guards_existing_deliverable_unless_forced(tmp_path: Path) -> N
         render_promo_v2(project, plan, auto=True, force=False, deliverables=("master-16x9",))
 
 
+@NEEDS_RENDER_ENGINES
 def test_promo_v2_svg_and_template_card_overlay_rendering(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -474,6 +496,7 @@ def test_promo_v2_svg_and_template_card_overlay_rendering(
     assert card_calls == ["saas-feature-card"]
 
 
+@NEEDS_RENDER_ENGINES
 def test_promo_v2_dual_deliverable_distinct_paths_and_v2_v3_layering(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -625,6 +648,7 @@ def test_promo_v2_dual_deliverable_distinct_paths_and_v2_v3_layering(
     assert len(all_media_paths) == 10  # 3 paths for b0 + 2 paths for b1 = 5 per deliv * 2 delivs
 
 
+@NEEDS_RENDER_ENGINES
 def test_promo_v2_stage_3d_blender_mesh_pass_routing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
