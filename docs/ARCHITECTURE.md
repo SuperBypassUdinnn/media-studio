@@ -1,44 +1,54 @@
 # media-studio Architecture & System Design
 
 ## 1. Overview
-High-level system topology, domain boundaries, and data flow specifications.
 
-- **Mode**: `standalone`
-- **Active Stacks**: `python, ts`
-- **Database Architecture**: `none`
-- **Infrastructure Architecture**: `none`
+`media-studio` is a headless, script-driven media production toolkit for AI coding agents on Linux. It orchestrates video/audio editing, motion graphics, 3D product rendering, graphic design, licensed asset acquisition, and closed-loop multimodal quality control without relying on interactive GUI sessions.
+
+- **Mode:** `standalone` CLI + Python library (`ms` / `media_studio`)
+- **Primary Video Stack:** Promo v2 (`EffectCraft 0.26.0+` + `FilmCraft 0.21.0+` + `SoundCraft 0.21.0+`)
+- **UI & Vector Engines:** `FigCraft 0.19.0+`, `VectorCraft 0.25.2+`, Playwright/Chromium HTML motion, Inkscape/ImageMagick (`svg_kit`)
+- **3D Engine:** Blender `5.3.0` (`Cycles`/`EEVEE`, GPU-accelerated), `gltf-transform`, `trimesh`, `MaterialCraft`, `TextureCraft`
+- **Verification Stack:** `submodules/media-mcp` (FastMCP stdio server) + `Dual-Gate Critic` (`critique.py`, `promo_qc.py`, `promo_critique_checks.py`)
 
 ## 2. High-Level Component Topology
 
 ```text
-[ Client Layer (Web/Mobile/CLI) ]
-               │
-               ▼ HTTP / WebSocket
-[ API Gateway / Reverse Proxy ]
-               │
-               ▼
-[ Core Application Services ]
-         │            │
-         ▼            ▼
-[ Cache / Session ] [ Persistent Database ]
+[ Project Manifest (project.yaml) + Promo Plan (schemas/promo-plan-v2.schema.json) ]
+                                        │
+        ┌───────────────────────────────┼───────────────────────────────┐
+        ▼                               ▼                               ▼
+[ Visual Asset Layer ]          [ Audio & DAW Layer ]           [ 3D Stage Layer ]
+  - FigCraft (UI cards)           - SoundCraft (.scraft DAW)      - Blender 5.3.0
+  - VectorCraft (SVGs/portals)    - promo_music_sfx (profiles)    - stage_3d_devices
+  - effectcraft_scene / world     - audio.py / tts.py             - MaterialCraft / TextureCraft
+        │                               │                               │
+        └───────────────────────────────┼───────────────────────────────┘
+                                        ▼
+                       [ FilmCraft Timeline (.fcproj) ]
+                       Single-pass H.264 BT.709 / -14 LUFS
+                                        │
+                                        ▼
+               [ Dual-Gate Critic & media-mcp Signal Analytics ]
+               (probe, motion, beats, avsync, ocr, iqa, frames)
 ```
 
-## 3. Cross-Cutting Invariants
-1. **Unified Response Envelope**:
-   ```json
-   {
-     "code": 200,
-     "message": "Operation completed successfully",
-     "data": {}
-   }
-   ```
-2. **Standardized Error Envelope**:
-   ```json
-   {
-     "code": "ERR_INVALID_INPUT",
-     "message": "Localized human-readable error description"
-   }
-   ```
-3. **Strict Domain Layer Separation**:
-   - Entities and domain logic do not depend on external frameworks.
-   - Adapters handle transport-specific protocols (HTTP, gRPC, CLI).
+## 3. Domain Modules & Boundaries (`< 600` LOC Modular Architecture)
+
+1. **Craft Suite Driver (`craft_adapter.py`):** Unified dialect-aware CLI/MCP runner supporting all 11 installed Storytold Craft binaries (`effectcraft`, `filmcraft`, `soundcraft`, `figcraft`, `vectorcraft`, `photocraft`, `designcraft`, `materialcraft`, `texturecraft`, `anicraft`, `lightcraft`).
+2. **Promo v2 Orchestrator (`promo_v2.py`, `promo_v2_filmcraft.py`, `promo_types.py`, `promo_planner.py`, `promo_schema.py`):**
+   - Validates plans against `schemas/promo-plan-v2.schema.json`.
+   - Executes Gate 1 storyboard framing (`1:1` canonical scaling via `promo_storyboard.py`).
+   - Compiles EffectCraft `advanced3D` scenes and `continuous_world` multi-beat compositions (`effectcraft_scene.py`, `effectcraft_scene_helpers.py`, `effectcraft_scene_world.py`) with per-beat SHA-256 caching, bounded concurrency, `.ecproj` persistence, and single-pass FilmCraft BT.709 export.
+3. **3D & Design Pipelines (`stage_3d.py`, `stage_3d_devices.py`, `svg_paths.py`, `svg_compose.py`, `svg_export.py`, `svg_trace.py`):**
+   - Parametric Blender device rigs (`curved-phone-ui`, `glass-laptop-slab`, `refractive-lens-orbs`) with `IOR = 1.48` glass and UI screen texture binding.
+   - Modular SVG geometry, composition, Inkscape export, and two-stage raster tracing.
+4. **Multimodal Analytics (`submodules/media-mcp/media/`):**
+   - Modularized into `< 600` LOC domain engines (`proc.py`, `probe.py`, `events.py`, `candidates.py`, `motion.py`, `rhythm.py`, `music.py`, `music_mix.py`, `vocal.py`, `avsync.py`, `frames.py`, `frames_crop.py`, `ocr.py`, `iqa.py`) and FastMCP server workers (`server_*.py`).
+5. **Legacy Isolation (`src/media_studio/legacy/`):**
+   - Isolates historical MLT/Kdenlive XML builders (`legacy/mlt*.py`) and Promo v1 FFmpeg clip orchestration (`legacy/promo_v1*.py`) behind backward-compatible top-level facades (`mlt.py`, `promo.py`).
+
+## 4. Cross-Cutting Invariants
+
+- **Clean Asset Compliance:** All acquired assets carry REUSE SPDX sidecars, SHA-256 deduplication, and `CREDITS.md` attribution (`ledger.py`, `library.py`).
+- **Broadcast Color & Loudness:** Deliverables target `h264`, `yuv420p`, `bt709`, `color_range=tv`, `-14.0 +/- 0.5 LUFS`, `<= -1.5 dBTP`, and `LRA >= 3.0 LU`.
+- **Dual-Gate Quality Verification:** Quantitative `media-mcp` and CIELAB/WCAG gates run alongside 7-axis visual rubric sign-off before delivery (`critique.py`, `promo_qc.py`, `promo_critique_checks.py`).

@@ -440,7 +440,7 @@ def render_3d_card_scene(
     camera_move: str = "orbit_dolly",
     accent_color: str = "#8B5CF6",
     card_3d: dict[str, Any] | None = None,
-    render_fps: float = 30.0,
+    render_fps: float | None = None,
     gpu: str = "auto",
 ) -> Path:
     """Build and render a 3D card scene to a transparent ProRes 4444 .mov.
@@ -465,6 +465,7 @@ def render_3d_card_scene(
         card_3d=card_3d,
     )
 
+    effective_render_fps = float(fps if render_fps is None else render_fps)
     runner = EffectCraftRunner()
     runner.run_commands(commands, save_as=ecproj, empty=True)
     result = runner.render_comp(
@@ -473,7 +474,7 @@ def render_3d_card_scene(
         format="prores",
         channels="rgba",
         prores_profile="4444",
-        fps=render_fps,
+        fps=effective_render_fps,
         gpu=gpu,
     )
     if not result.ok or not output.exists():

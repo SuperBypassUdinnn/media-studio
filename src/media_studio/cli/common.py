@@ -5,8 +5,7 @@ from __future__ import annotations
 import sys
 from typing import Any
 
-# A search class is not always the staging class: a stock photo belongs in the design set.
-STAGING_CLASS_FOR_KIND = {"image": "design", "video": "video", "audio": "audio", "music": "music"}
+from media_studio.ledger import STAGING_CLASS_FOR_KIND as STAGING_CLASS_FOR_KIND
 
 EXIT_OK = 0
 EXIT_FAILURE = 1

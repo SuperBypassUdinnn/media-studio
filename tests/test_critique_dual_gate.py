@@ -97,3 +97,43 @@ def test_validate_vision_rubric_blocks_missing_or_low_score(tmp_path: Path) -> N
     )
     defects = validate_vision_rubric(low_report, stage="storyboard")
     assert any("three_d_object_and_environment_depth" in d["defect"] for d in defects)
+
+
+def test_critique_palette_accepts_multi_cluster_dark_and_light_editorial_beats(
+    tmp_path: Path,
+) -> None:
+    from PIL import ImageDraw
+
+    proj_dir = tmp_path / "saas"
+    proj_dir.mkdir()
+    (proj_dir / "project.yaml").write_text(
+        "slug: saas\ntitle: SaaS\nstatus: draft\ndeliverables: []\nbrand:\n  palette:\n"
+        "    primary: '#0B1020'\n    secondary: '#1E293B'\n    accent: '#8B5CF6'\n"
+        "    ink: '#F8FAFC'\nassets: {}\n",
+        encoding="utf-8",
+    )
+    project = load_project(proj_dir)
+
+    # 1. Dark-canvas frame with large bright accent/card region that shifts single-mean RGB
+    dark_frame = tmp_path / "dark_beat.png"
+    im_dark = Image.new("RGB", (320, 180), (11, 16, 32))
+    draw_d = ImageDraw.Draw(im_dark)
+    draw_d.rectangle([40, 20, 280, 160], fill=(248, 250, 252))
+    draw_d.rectangle([60, 40, 200, 120], fill=(139, 92, 246))
+    im_dark.save(dark_frame)
+
+    # 2. Light-canvas editorial inversion (#F4F7FC + dark #0B1020 typography, WCAG >= 4.5:1)
+    light_frame = tmp_path / "light_beat.png"
+    im_light = Image.new("RGB", (320, 180), (244, 247, 252))
+    draw_l = ImageDraw.Draw(im_light)
+    draw_l.rectangle([30, 30, 220, 150], fill=(11, 16, 32))
+    draw_l.rectangle([230, 50, 300, 130], fill=(139, 92, 246))
+    im_light.save(light_frame)
+
+    # 3. Genuine off-palette frame (neon green) must still fail
+    bad_frame = tmp_path / "neon_green.png"
+    Image.new("RGB", (320, 180), (34, 255, 0)).save(bad_frame)
+
+    assert critique_palette(project, [dark_frame, light_frame]) == []
+    bad_defects = critique_palette(project, [bad_frame])
+    assert any(d["severity"] == "error" and d["category"] == "palette" for d in bad_defects)

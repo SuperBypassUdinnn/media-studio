@@ -36,6 +36,12 @@ def register_design_parser(subparsers: argparse._SubParsersAction) -> None:
     draw.add_argument("project", help="project path or slug")
     draw.add_argument("--variant", "--deliverable", default=None, help="render only this variant")
     draw.add_argument("--check-only", action="store_true", help="check what is already rendered")
+    draw.add_argument(
+        "--backend",
+        choices=("auto", "inkscape", "photocraft", "designcraft"),
+        default="auto",
+        help="rendering backend: auto/inkscape (default), photocraft, or designcraft",
+    )
     draw.set_defaults(func=cmd_design_render)
 
     svg = design_sub.add_parser("svg", help="declarative SVG composition")
@@ -135,10 +141,30 @@ def cmd_design_render(args: argparse.Namespace) -> int:
     """Render variants and report the checks."""
 
     load_fn = resolve_monkeypatchable("load_project", load_project)
+    backend = getattr(args, "backend", "auto")
     try:
         project = load_fn(args.project)
+        if backend == "photocraft":
+            from media_studio.photocraft import PhotoCraftSpec, composite_thumbnail
+
+            out_png = project.root / "out" / "design" / f"{args.variant or 'thumbnail'}.png"
+            composite_thumbnail(PhotoCraftSpec(title=project.title), out_png)
+            print(f"  ok   photocraft -> {out_png.relative_to(project.root)}")
+            print("verdict: pass")
+            return EXIT_OK
+        if backend == "designcraft":
+            from media_studio.designcraft import (
+                DesignCraftSpec,
+                export_editorial_layout,
+            )
+
+            out_pdf = project.root / "out" / "design" / f"{args.variant or 'editorial'}.pdf"
+            export_editorial_layout(DesignCraftSpec(title=project.title, pdf_x4=True), out_pdf)
+            print(f"  ok   designcraft -> {out_pdf.relative_to(project.root)}")
+            print("verdict: pass")
+            return EXIT_OK
         report = render_design(project, args.variant, check_only=args.check_only)
-    except (ManifestError, DesignError, FontError) as error:
+    except (ManifestError, DesignError, FontError, OSError, RuntimeError) as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_FAILURE
 

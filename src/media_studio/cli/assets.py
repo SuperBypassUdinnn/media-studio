@@ -9,10 +9,12 @@ import sys
 from pathlib import Path
 
 from media_studio.ledger import (
+    ASSET_CLASS_ALIASES,
     ASSET_CLASSES,
     LedgerError,
     StagedAsset,
     build_index,
+    resolve_asset_class,
     stage_asset,
     write_index_and_credits,
 )
@@ -96,8 +98,8 @@ def register_assets_parser(subparsers: argparse._SubParsersAction) -> None:
         "--class",
         dest="class_name",
         default=None,
-        choices=ASSET_CLASSES,
-        help="staging class (default: derived from the search class)",
+        choices=(*ASSET_CLASSES, *ASSET_CLASS_ALIASES),
+        help="staging class (default: derived from the search class; 'svg' maps to 'design')",
     )
     pull.add_argument(
         "--allow-noncommercial",
@@ -230,7 +232,8 @@ def cmd_assets_pull(args: argparse.Namespace) -> int:
         return EXIT_FAILURE
 
     candidate = outcome.candidates[args.index - 1]
-    class_name = args.class_name or STAGING_CLASS_FOR_KIND.get(candidate.kind, candidate.kind)
+    raw_class = args.class_name or STAGING_CLASS_FOR_KIND.get(candidate.kind, candidate.kind)
+    class_name = resolve_asset_class(raw_class)
     resolving = candidate.download_url is None
     try:
         url = candidate.download_url or resolve_candidate(candidate)

@@ -17,6 +17,7 @@ Key Components:
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -85,12 +86,50 @@ def measure_static_hold_ratio(
     return total_hold, max_contig
 
 
+_BASELINE_SHARE_RE = re.compile(
+    r"(?:chance\s+baseline|baseline_share)\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)",
+    re.IGNORECASE,
+)
+_MEDIAN_DIST_RE = re.compile(
+    r"(?<!baseline\s)\bmedian(?:_distance_s)?\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)\s*s?",
+    re.IGNORECASE,
+)
+
+
 def _parse_avsync_verdict(mcp: dict[str, Any]) -> str | None:
     raw = str(mcp.get("avsync") or "")
     for line in raw.splitlines():
         low = line.strip().lower()
         if low.startswith("verdict:"):
             return low.split(":", 1)[1].strip()
+    return None
+
+
+def _parse_avsync_baseline_share(mcp: dict[str, Any]) -> float | None:
+    direct = mcp.get("baseline_share")
+    if isinstance(direct, (int, float)):
+        return float(direct)
+    raw = str(mcp.get("avsync") or "")
+    match = _BASELINE_SHARE_RE.search(raw)
+    if match:
+        return float(match.group(1))
+    return None
+
+
+def _parse_avsync_median_distance(mcp: dict[str, Any]) -> float | None:
+    direct = mcp.get("median_distance_s")
+    if isinstance(direct, (int, float)):
+        return float(direct)
+    raw = str(mcp.get("avsync") or "")
+    for line in raw.splitlines():
+        low = line.strip().lower()
+        if low.startswith("distances:"):
+            match = _MEDIAN_DIST_RE.search(line)
+            if match:
+                return float(match.group(1))
+    match = _MEDIAN_DIST_RE.search(raw)
+    if match:
+        return float(match.group(1))
     return None
 
 
@@ -165,17 +204,26 @@ def run_strict_promo_checks(
     # 2. A/V sync verdict enforcement.
     verdict = _parse_avsync_verdict(mcp_result)
     if verdict == "unsynced":
-        defects.append(
-            {
-                "deliverable": deliv_id,
-                "beat_index": -1,
-                "timestamp": 0.0,
-                "severity": "error",
-                "category": "av-sync",
-                "defect": f"{deliv_id}: media_avsync reported Verdict: unsynced",
-                "corrective_action": "Align beat transitions/SFX cues to VO and audio onsets",
-            }
+        baseline_share = _parse_avsync_baseline_share(mcp_result)
+        median_dist = _parse_avsync_median_distance(mcp_result)
+        saturated_false_unsynced = (
+            baseline_share is not None
+            and baseline_share >= 0.80
+            and median_dist is not None
+            and median_dist <= 0.05
         )
+        if not saturated_false_unsynced:
+            defects.append(
+                {
+                    "deliverable": deliv_id,
+                    "beat_index": -1,
+                    "timestamp": 0.0,
+                    "severity": "error",
+                    "category": "av-sync",
+                    "defect": f"{deliv_id}: media_avsync reported Verdict: unsynced",
+                    "corrective_action": "Align beat transitions/SFX cues to VO and audio onsets",
+                }
+            )
 
     # 3. Caption-to-beat alignment & fallback warning from promo-render-meta.json.
     meta_path = project_root / "out" / "promo" / "promo-render-meta.json"

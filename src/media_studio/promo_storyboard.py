@@ -63,6 +63,20 @@ def _extract_mid_frame(video_path: Path, at_sec: float) -> Image.Image | None:
         return None
 
 
+def _preview_dimensions(project: Project, plan: Any) -> tuple[int, int, int, int]:
+    """Return ``(preview_w, preview_h, canonical_w, canonical_h)`` for the primary aspect."""
+
+    aspects = tuple(getattr(plan, "aspects", ()) or ())
+    if not aspects and getattr(project, "deliverables", None):
+        aspects = tuple(d.aspect for d in project.deliverables if getattr(d, "aspect", None))
+    primary = aspects[0] if aspects else "16:9"
+    if primary == "9:16":
+        return (540, 960, 1080, 1920)
+    if primary == "1:1":
+        return (540, 540, 1080, 1080)
+    return (960, 540, 1920, 1080)
+
+
 def _render_preview_frame_for_beat(
     project: Project,
     beat: Any,
@@ -70,9 +84,11 @@ def _render_preview_frame_for_beat(
     idx: int,
     *,
     logo_uri: str | None,
+    preview_dims: tuple[int, int, int, int] = (960, 540, 1920, 1080),
 ) -> Image.Image | None:
     from media_studio.effectcraft import EffectCraftError, render_promo_preset
 
+    prev_w, prev_h, canon_w, canon_h = preview_dims
     primary = project.brand.palette.get("primary", "#080B11")
     secondary = project.brand.palette.get("secondary", "#1E293B")
     accent = project.brand.palette.get("accent", "#8B5CF6")
@@ -97,11 +113,13 @@ def _render_preview_frame_for_beat(
             render_custom_scene_frame(
                 beat.scene,
                 sb_png,
-                width=640,
-                height=360,
+                width=prev_w,
+                height=prev_h,
                 duration=float(getattr(beat, "duration", 3.0)),
                 fps=30.0,
                 base_dir=project.root,
+                canonical_width=canon_w,
+                canonical_height=canon_h,
             )
             if sb_png.is_file():
                 return Image.open(sb_png).convert("RGBA")
@@ -116,8 +134,8 @@ def _render_preview_frame_for_beat(
         secondary=secondary,
         accent=accent,
         ink=ink,
-        width=640,
-        height=360,
+        width=prev_w,
+        height=prev_h,
         duration=preview_dur,
         fps=10,
         beat_kind=beat.kind,
@@ -145,8 +163,8 @@ def _render_preview_frame_for_beat(
                 output=html_mov,
                 params=params,
                 project=project,
-                width=640,
-                height=360,
+                width=prev_w,
+                height=prev_h,
                 fps=10,
                 duration=preview_dur,
                 transparent=True,
@@ -164,8 +182,8 @@ def _render_preview_frame_for_beat(
                 text=beat.text,
                 subtext=project.title,
                 project=project,
-                width=640,
-                height=360,
+                width=prev_w,
+                height=prev_h,
                 fps=10,
                 duration=preview_dur,
             )
@@ -207,6 +225,7 @@ def render_real_storyboard(project: Project, plan: Any, destination: Path) -> Pa
     draw.text((20, 22), title_text, fill=accent_rgb)
 
     logo_uri = logo_to_data_uri(resolve_brand_logo(project))
+    preview_dims = _preview_dimensions(project, plan)
     with tempfile.TemporaryDirectory(prefix="ms-storyboard-") as tmp_dir:
         scratch = Path(tmp_dir)
         for idx, beat in enumerate(plan.beats):
@@ -251,7 +270,7 @@ def render_real_storyboard(project: Project, plan: Any, destination: Path) -> Pa
             )
 
             frame_img = _render_preview_frame_for_beat(
-                project, beat, scratch, idx, logo_uri=logo_uri
+                project, beat, scratch, idx, logo_uri=logo_uri, preview_dims=preview_dims
             )
             if frame_img is not None:
                 thumb = frame_img.copy()

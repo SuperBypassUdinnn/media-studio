@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://media-studio.local/schemas/promo-plan-v2.schema.json",
+  "title": "Promo Plan v2",
+  "description": "Formal contract for PromoPlan v2 timelines, Craft/EffectCraft scenes, and audio profiles.",
+  "type": "object",
+  "required": ["project_slug", "beats"],
+  "properties": {
+    "project_slug": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Slug of the owning media-studio project."
+    },
+    "aspects": {
+      "type": "array",
+      "items": {"type": "string"},
+      "default": ["9:16", "16:9"]
+    },
+    "script": {
+      "type": "string"
+    },
+    "total_duration": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "audio_mode": {
+      "type": "string",
+      "enum": ["vo+bgm", "bgm-only"],
+      "default": "vo+bgm"
+    },
+    "promo_style": {
+      "type": "string",
+      "enum": ["motion", "narrative", "education", "storytelling"],
+      "default": "motion"
+    },
+    "composer": {
+      "type": "string",
+      "enum": ["v1", "v2"],
+      "default": "v2"
+    },
+    "continuous_world": {
+      "type": "boolean",
+      "default": false
+    },
+    "sfx_profile": {
+      "type": "string",
+      "enum": ["minimal-saas", "luxury-cinematic", "kinetic-amv", "none"],
+      "default": "minimal-saas"
+    },
+    "snap_to_music": {
+      "type": "boolean",
+      "default": true
+    },
+    "beat_grid": {
+      "type": ["array", "object", "null"]
+    },
+    "estimated_gen_calls": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "references": {
+      "type": "array",
+      "items": {"type": "string"}
+    },
+    "beats": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["kind", "text", "duration"],
+        "properties": {
+          "kind": {"type": "string", "minLength": 1},
+          "text": {"type": "string"},
+          "duration": {"type": "number", "exclusiveMinimum": 0},
+          "asset_id": {"type": ["string", "null"]},
+          "template": {"type": ["string", "null"]},
+          "preset": {"type": ["string", "null"]},
+          "transition": {"type": "string"},
+          "sfx": {"type": "string"},
+          "gen_prompt": {"type": ["string", "null"]},
+          "layout_zone": {"type": "string"},
+          "gen_mode": {"type": ["string", "null"]},
+          "camera_move": {"type": ["string", "null"]},
+          "card_3d": {"type": ["boolean", "object"]},
+          "svg_queries": {"type": "array", "items": {"type": "string"}},
+          "sfx_layers": {"type": "array", "items": {"type": "string"}},
+          "model_asset": {"type": ["string", "null"]},
+          "world_group": {"type": ["string", "null"]},
+          "blender_preset": {"type": ["string", "null"]},
+          "screen_texture_path": {"type": ["string", "null"]},
+          "scene": {
+            "type": ["object", "null"],
+            "properties": {
+              "stage": {"type": "object"},
+              "lights": {"type": "array", "items": {"type": "object"}},
+              "camera": {"type": "object"},
+              "text_animator": {"type": "object"},
+              "color_sweep": {"type": "object"},
+              "color_wave": {"type": "object"},
+              "layers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["type"],
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "figcraft",
+                        "vectorcraft",
+                        "anicraft",
+                        "card",
+                        "image",
+                        "html_video",
+                        "svg",
+                        "shape",
+                        "text"
+                      ]
+                    },
+                    "name": {"type": "string"},
+                    "text_animator": {"type": "object"},
+                    "color_sweep": {"type": "object"},
+                    "color_wave": {"type": "object"},
+                    "animate": {"type": "object"}
+                  },
+                  "additionalProperties": true
+                }
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": true
+}

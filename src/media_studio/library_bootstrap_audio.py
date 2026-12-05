@@ -243,7 +243,32 @@ def _stage_bgm(staging: Path, *, online: bool) -> list[Path]:
         samples = _synth_bgm(bpm, duration, root, style)
         target = staging / "bgm" / f"bgm-{index:02d}-{style}-{bpm}bpm.wav"
         target.parent.mkdir(parents=True, exist_ok=True)
-        _write_wav_pc16_stereo(target, samples)
+        raw_target = staging / "bgm" / f"_raw-{index:02d}.wav"
+        _write_wav_pc16_stereo(raw_target, samples)
+        norm = subprocess.run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-nostats",
+                "-y",
+                "-i",
+                str(raw_target),
+                "-af",
+                "loudnorm=I=-16:TP=-1.5:LRA=11:linear=true",
+                "-ar",
+                str(SAMPLE_RATE),
+                "-ac",
+                "2",
+                "-c:a",
+                "pcm_s16le",
+                str(target),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        raw_target.unlink(missing_ok=True)
+        if norm.returncode != 0 or not target.is_file():
+            _write_wav_pc16_stereo(target, samples)
         written.append(target)
 
     return written
@@ -259,8 +284,11 @@ def _register_bgm(root, staging, signatures, report, online: bool) -> None:
         except Exception:
             bpm = 124
         tags = ["audio", "bgm", "cc0", f"bpm:{bpm}"]
+        for mood in ("ambient", "tech-pulse"):
+            if mood in path.stem:
+                tags.extend([mood, f"mood:{mood}"])
         if path.stem.startswith("bgm-online-"):
-            tags.append("real")
+            tags.extend(["real", "upbeat", "mood:upbeat"])
         _register(
             root,
             path,

@@ -748,3 +748,569 @@ def test_transition_effect_map_coverage() -> None:
     assert TRANSITION_EFFECT_MAP["flash_white"] == "flash"
     assert TRANSITION_EFFECT_MAP["light_leak_warm"] == "light_leak"
     assert TRANSITION_EFFECT_MAP["cross_dissolve"] == "cross_dissolve"
+
+
+def test_critique_checks_suppress_unsynced_when_inconclusive_or_saturated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dummy_mp4 = tmp_path / "out" / "video" / "master-16x9.mp4"
+    dummy_mp4.parent.mkdir(parents=True)
+    dummy_mp4.write_bytes(b"mp4")
+    monkeypatch.setattr(promo_critique_checks, "measure_static_hold_ratio", lambda _p: (0.05, 0.10))
+
+    # 1. Inconclusive verdict must not trigger blocking av-sync error.
+    defects_inc = promo_critique_checks.run_strict_promo_checks(
+        tmp_path,
+        "master-16x9",
+        dummy_mp4,
+        mcp_result={"avsync": "Verdict: inconclusive"},
+    )
+    assert not any(d["category"] == "av-sync" and d["severity"] == "error" for d in defects_inc)
+
+    # 2. Saturated chance baseline (>= 0.80) with tight median (<= 0.05s) must not block.
+    saturated_txt = (
+        "Distances: median 0.029s, p90 0.0627s\n"
+        "Baseline median: 0.0364s (enrichment z=+0.65)\n"
+        "Share of cuts on an onset: 0.875 (chance baseline 0.9469)\n"
+        "Verdict: unsynced"
+    )
+    defects_sat = promo_critique_checks.run_strict_promo_checks(
+        tmp_path,
+        "master-16x9",
+        dummy_mp4,
+        mcp_result={"avsync": saturated_txt},
+    )
+    assert not any(d["category"] == "av-sync" and d["severity"] == "error" for d in defects_sat)
+
+    # 3. Genuine unsynced (sparse baseline) must still block.
+    unsynced_txt = (
+        "Distances: median 0.230s, p90 0.410s\n"
+        "Baseline median: 0.180s (enrichment z=-0.50)\n"
+        "Share of cuts on an onset: 0.0 (chance baseline 0.3333)\n"
+        "Verdict: unsynced"
+    )
+    defects_bad = promo_critique_checks.run_strict_promo_checks(
+        tmp_path,
+        "master-16x9",
+        dummy_mp4,
+        mcp_result={"avsync": unsynced_txt},
+    )
+    assert any(d["category"] == "av-sync" and d["severity"] == "error" for d in defects_bad)
+
+
+def test_critique_promo_forwards_beat_ranges_cuts_to_media_mcp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from media_studio.promo import critique_promo
+
+    root = _make_v2_project(tmp_path)
+    video_path = root / "out" / "video" / "master-16x9.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=1920x1080:rate=30:duration=3.0",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=3.0",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-color_range",
+            "tv",
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-c:a",
+            "aac",
+            "-shortest",
+            str(video_path),
+        ],
+        check=True,
+    )
+    (root / "out" / "promo" / "promo-render-meta.json").write_text(
+        json.dumps(
+            {
+                "audio_mode": "bgm-only",
+                "beat_ranges": [
+                    {"index": 0, "start": 0.0, "end": 1.0},
+                    {"index": 1, "start": 1.0, "end": 2.0},
+                    {"index": 2, "start": 2.0, "end": 3.0},
+                ],
+                "word_timings": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    seen_calls: list[tuple[Path, list[float] | None]] = []
+
+    def _fake_mcp(path: Path, *, cuts: list[float] | None = None) -> dict[str, object]:
+        seen_calls.append((path, cuts))
+        return {"available": True, "status": "ok", "avsync": "Verdict: synced"}
+
+    monkeypatch.setattr("media_studio.promo._run_media_mcp_checks", _fake_mcp)
+    monkeypatch.setattr(promo_critique_checks, "measure_static_hold_ratio", lambda _p: (0.05, 0.10))
+
+    report = critique_promo(load_project(root), deliverables=("master-16x9",))
+    assert report["ok"] is True
+    assert seen_calls == [(video_path, [1.0, 2.0])]
+
+
+def test_run_media_mcp_checks_forwards_cuts_only_when_provided(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    from media_studio.promo import _run_media_mcp_checks
+
+    fake_mcp = tmp_path / "fake-mcp"
+    py_dir = fake_mcp / "media" / ".venv" / "bin"
+    py_dir.mkdir(parents=True)
+    (py_dir / "python").symlink_to(sys.executable)
+    (fake_mcp / "media" / "__init__.py").write_text("", encoding="utf-8")
+    calls_log = tmp_path / "calls.jsonl"
+    (fake_mcp / "media" / "server.py").write_text(
+        "import json\n"
+        "from pathlib import Path\n"
+        f"LOG = Path({str(calls_log)!r})\n"
+        "async def media_beats(source):\n"
+        "    return 'ok'\n"
+        "async def media_avsync(source, **kwargs):\n"
+        "    with LOG.open('a', encoding='utf-8') as f:\n"
+        "        f.write(json.dumps({'source': source, 'kwargs': kwargs}) + '\\n')\n"
+        "    pad = 'Source: ' + ('x' * 500)\n"
+        "    return ('# media_avsync\\n' + pad + '\\n'\n"
+        "            'Distances: median 0.02s, p90 0.04s\\n'\n"
+        "            'Baseline median: 0.03s (enrichment z=+1.20)\\n'\n"
+        "            'Share of cuts on an onset: 1.0 (chance baseline 0.90)\\n'\n"
+        "            'Verdict: synced')\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("MEDIA_MCP_ROOT", str(fake_mcp))
+    dummy = tmp_path / "demo.mp4"
+    dummy.write_bytes(b"mp4")
+
+    res_no_cuts = _run_media_mcp_checks(dummy)
+    assert res_no_cuts["status"] == "ok"
+    assert "Distances: median 0.02s" in res_no_cuts["avsync"]
+
+    res_with_cuts = _run_media_mcp_checks(dummy, cuts=[1.0, 2.5])
+    assert res_with_cuts["status"] == "ok"
+
+    recorded = [json.loads(line) for line in calls_log.read_text(encoding="utf-8").splitlines()]
+    assert recorded[0]["kwargs"] == {}
+    assert recorded[1]["kwargs"] == {"cuts": [1.0, 2.5]}
+
+
+def test_render_promo_v2_groups_continuous_world_beats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _make_v2_project(tmp_path)
+    project = load_project(root)
+    plan = PromoPlan(
+        project_slug=project.slug,
+        aspects=("16:9",),
+        script="Hook. Demo.",
+        beats=(
+            PromoBeat(
+                kind="hook",
+                text="Hook",
+                duration=2.0,
+                world_group="intro",
+                scene={"stage": {"background": "#0B1020"}, "layers": []},
+            ),
+            PromoBeat(
+                kind="demo",
+                text="Demo",
+                duration=2.5,
+                world_group="intro",
+                scene={"stage": {"background": "#F4F7FC"}, "layers": []},
+            ),
+        ),
+        estimated_gen_calls=0,
+        references=(),
+        total_duration=4.5,
+        audio_mode="bgm-only",
+        promo_style="motion",
+        composer="v2",
+        continuous_world=True,
+    )
+
+    world_calls: list[int] = []
+    captured_media: list[list[object]] = []
+
+    def _fake_world(specs, output, **_kw):
+        world_calls.append(len(specs))
+        out = Path(output)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"fake-world-mp4")
+        return out
+
+    def _fake_build_fcproj(_slug, out_fc, beat_media, _audio, **_kw):
+        captured_media.append(list(beat_media))
+        Path(out_fc).parent.mkdir(parents=True, exist_ok=True)
+        Path(out_fc).write_text("{}", encoding="utf-8")
+        return Path(out_fc)
+
+    def _fake_export(_fc, out_mp4, **_kw):
+        out = Path(out_mp4)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"fake-export-mp4")
+        return out
+
+    def _fake_encode(src, dst, **_kw):
+        dst = Path(dst)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(Path(src).read_bytes())
+        return dst
+
+    monkeypatch.setattr("media_studio.effectcraft_scene_world.render_continuous_world", _fake_world)
+    monkeypatch.setattr("media_studio.promo_v2.build_promo_v2_fcproj", _fake_build_fcproj)
+    monkeypatch.setattr("media_studio.promo_v2.export_promo_v2_fcproj", _fake_export)
+    monkeypatch.setattr("media_studio.video.encode_with_loudness", _fake_encode)
+    monkeypatch.setattr(
+        "media_studio.video.qc_report",
+        lambda *_a, **_k: {"ok": True, "checks": {}},
+    )
+
+    res = render_promo_v2(
+        project, plan, auto=True, force=True, deliverables=("master-16x9",), fps=30
+    )
+    assert res.gated is False
+    assert world_calls == [2]
+    assert len(captured_media) == 1
+    assert len(captured_media[0]) == 1
+    assert "world-00-01.mp4" in captured_media[0][0].backdrop_path.name
+
+
+def test_promo_plan_sfx_profile_and_snap_to_music_roundtrip_and_opt_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _make_v2_project(tmp_path)
+    project = load_project(root)
+    beats = (
+        PromoBeat(kind="hook", text="Authored one", duration=1.73),
+        PromoBeat(kind="cta", text="Authored two", duration=2.11),
+    )
+    plan = PromoPlan(
+        project_slug=project.slug,
+        aspects=("16:9",),
+        script="Authored one. Authored two.",
+        beats=beats,
+        estimated_gen_calls=0,
+        references=(),
+        total_duration=3.84,
+        audio_mode="bgm-only",
+        composer="v2",
+        sfx_profile="none",
+        snap_to_music=False,
+    )
+    restored = PromoPlan.from_dict(plan.to_dict())
+    assert restored.sfx_profile == "none"
+    assert restored.snap_to_music is False
+
+    def _fail_if_snapped(*_a, **_kw):
+        raise AssertionError("snap_beats_to_music must not run when snap_to_music=False")
+
+    monkeypatch.setattr("media_studio.promo_music_sfx.snap_beats_to_music", _fail_if_snapped)
+
+    seen_profiles: list[str] = []
+    orig_build_sfx = __import__(
+        "media_studio.promo_music_sfx", fromlist=["build_sfx_cues"]
+    ).build_sfx_cues
+
+    def _spy_build_sfx(sync_plan, beat_seq, *, profile="minimal-saas", **kw):
+        seen_profiles.append(profile)
+        return orig_build_sfx(sync_plan, beat_seq, profile=profile, **kw)
+
+    monkeypatch.setattr("media_studio.promo_music_sfx.build_sfx_cues", _spy_build_sfx)
+
+    captured_durations: list[list[float]] = []
+
+    def _fake_build_fcproj(_slug, out_fc, beat_media, _audio, **_kw):
+        captured_durations.append([round(b.duration, 4) for b in beat_media])
+        Path(out_fc).parent.mkdir(parents=True, exist_ok=True)
+        Path(out_fc).write_text("{}", encoding="utf-8")
+        return Path(out_fc)
+
+    monkeypatch.setattr("media_studio.promo_v2.build_promo_v2_fcproj", _fake_build_fcproj)
+    monkeypatch.setattr(
+        "media_studio.promo_v2.export_promo_v2_fcproj",
+        lambda _fc, out_mp4, **_kw: Path(out_mp4).write_bytes(b"mp4") or Path(out_mp4),
+    )
+    monkeypatch.setattr(
+        "media_studio.video.encode_with_loudness",
+        lambda src, dst, **_kw: Path(dst).write_bytes(Path(src).read_bytes()) or None,
+    )
+    monkeypatch.setattr(
+        "media_studio.video.qc_report",
+        lambda *_a, **_k: {"ok": True, "checks": {}},
+    )
+
+    res = render_promo_v2(
+        project, restored, auto=True, force=True, deliverables=("master-16x9",), fps=30
+    )
+    assert res.gated is False
+    assert seen_profiles == ["none"]
+    assert captured_durations == [[1.73, 2.11]]
+    meta = json.loads((root / "out" / "promo" / "promo-render-meta.json").read_text())
+    assert meta["total_duration"] == pytest.approx(3.84, abs=1e-3)
+    assert meta["sfx_count"] == 0
+
+
+def test_render_promo_v2_dispatches_figcraft_vectorcraft_and_device_rig_beats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PIL import Image
+
+    root = _make_v2_project(tmp_path)
+    project = load_project(root)
+    screen_png = root / "assets" / "ui_screen.png"
+    screen_png.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGBA", (320, 480), (15, 23, 42, 255)).save(screen_png)
+
+    beat0 = PromoBeat(
+        kind="feature",
+        text="UI & Vector",
+        duration=2.0,
+        scene={
+            "stage": {"background": "#0B1020"},
+            "layers": [
+                {"type": "figcraft", "title": "Sync Engine", "theme": "dark"},
+                {"type": "vectorcraft", "portal_preset": "sparkle", "preserve_shape_colors": True},
+            ],
+        },
+    )
+    beat1 = PromoBeat(
+        kind="hero",
+        text="Phone Device",
+        duration=2.0,
+        blender_preset="curved-phone-ui",
+        screen_texture_path="assets/ui_screen.png",
+    )
+
+    plan = PromoPlan(
+        project_slug=project.slug,
+        aspects=("16:9",),
+        script="UI & Vector. Phone Device.",
+        beats=(beat0, beat1),
+        estimated_gen_calls=0,
+        references=(),
+        total_duration=4.0,
+        audio_mode="bgm-only",
+        composer="v2",
+        snap_to_music=False,
+    )
+
+    seen_cmds: list[list[dict[str, object]]] = []
+    seen_stage_specs: list[object] = []
+
+    def _fake_scene_render(
+        scene_spec, output, *, width=1920, height=1080, fps=60.0, duration=3.0, base_dir=None, **_kw
+    ):
+        from media_studio import effectcraft_scene
+
+        seen_cmds.append(
+            effectcraft_scene.build_custom_scene_commands(
+                scene_spec,
+                width=width,
+                height=height,
+                duration=duration,
+                fps=fps,
+                base_dir=base_dir,
+                scratch=Path(output).parent / "sc",
+            )
+        )
+        Path(output).parent.mkdir(parents=True, exist_ok=True)
+        Path(output).write_bytes(b"scene-mp4")
+        return Path(output)
+
+    def _fake_3d_still(spec, output_png, **_kw):
+        seen_stage_specs.append(spec)
+        Path(output_png).parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGBA", (320, 180), (12, 18, 32, 255)).save(output_png)
+        return Path(output_png)
+
+    monkeypatch.setattr(
+        "media_studio.figcraft.materialize_scene_layer",
+        lambda *_a, **_k: screen_png,
+    )
+    monkeypatch.setattr(
+        "media_studio.vectorcraft.materialize_scene_svg",
+        lambda *_a, **_k: (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+            '<circle cx="50" cy="50" r="40" fill="#6366F1"/></svg>'
+        ),
+    )
+    monkeypatch.setattr("media_studio.effectcraft_scene.render_custom_scene", _fake_scene_render)
+    monkeypatch.setattr("media_studio.stage_3d.render_3d_stage_still", _fake_3d_still)
+    monkeypatch.setattr(
+        "media_studio.promo_backdrop.render_motion_backdrop",
+        lambda out, **_kw: Path(out).write_bytes(b"bg-mp4") or Path(out),
+    )
+    monkeypatch.setattr(
+        "media_studio.effectcraft_3d.render_3d_card_scene",
+        lambda _img, out, **_kw: Path(out).write_bytes(b"card-mov") or Path(out),
+    )
+    monkeypatch.setattr(
+        "media_studio.promo_v2.build_promo_v2_fcproj",
+        lambda _s, out_fc, _bm, _au, **_kw: Path(out_fc).write_text("{}") or Path(out_fc),
+    )
+    monkeypatch.setattr(
+        "media_studio.promo_v2.export_promo_v2_fcproj",
+        lambda _fc, out_mp4, **_kw: Path(out_mp4).write_bytes(b"mp4") or Path(out_mp4),
+    )
+    monkeypatch.setattr(
+        "media_studio.video.encode_with_loudness",
+        lambda src, dst, **_kw: Path(dst).write_bytes(Path(src).read_bytes()) or None,
+    )
+    monkeypatch.setattr(
+        "media_studio.video.qc_report", lambda *_a, **_k: {"ok": True, "checks": {}}
+    )
+
+    res = render_promo_v2(
+        project, plan, auto=True, force=True, deliverables=("master-16x9",), fps=30
+    )
+    assert res.gated is False
+    assert len(seen_cmds) == 1
+    assert any(c["id"] == "file.import" for c in seen_cmds[0])
+    assert any(c["id"] == "edit.pasteSvg" for c in seen_cmds[0])
+    assert len(seen_stage_specs) == 1
+    assert seen_stage_specs[0].preset_geometry == "curved-phone-ui"
+    assert seen_stage_specs[0].screen_texture_path == screen_png
+
+
+def test_render_promo_v2_caches_custom_scene_and_persists_ecproj_and_qc_telemetry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _make_v2_project(tmp_path)
+    project = load_project(root)
+    plan = PromoPlan(
+        project_slug=project.slug,
+        aspects=("16:9",),
+        script="Scene A. Scene B.",
+        beats=(
+            PromoBeat(
+                kind="hook",
+                text="Scene A",
+                duration=2.0,
+                scene={"stage": {"background": "#0B1020"}, "layers": []},
+            ),
+            PromoBeat(
+                kind="cta",
+                text="Scene B",
+                duration=2.0,
+                scene={"stage": {"background": "#1E293B"}, "layers": []},
+            ),
+        ),
+        estimated_gen_calls=0,
+        references=(),
+        total_duration=4.0,
+        audio_mode="bgm-only",
+        composer="v2",
+        snap_to_music=False,
+    )
+
+    render_calls: list[str] = []
+
+    def _fake_scene_render(_scene, out, **_kw):
+        out_p = Path(out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_bytes(b"scene-mp4-bytes")
+        out_p.with_suffix(".ecproj").write_text('{"comp":"Main"}', encoding="utf-8")
+        render_calls.append(out_p.name)
+        return out_p
+
+    monkeypatch.setattr("media_studio.effectcraft_scene.render_custom_scene", _fake_scene_render)
+    monkeypatch.setattr(
+        "media_studio.promo_v2.build_promo_v2_fcproj",
+        lambda _s, out_fc, _bm, _au, **_kw: Path(out_fc).write_text("{}") or Path(out_fc),
+    )
+    monkeypatch.setattr(
+        "media_studio.promo_v2.export_promo_v2_fcproj",
+        lambda _fc, out_mp4, **_kw: Path(out_mp4).write_bytes(b"h264-bt709-mp4") or Path(out_mp4),
+    )
+    monkeypatch.setattr(
+        "media_studio.promo_v2._needs_bt709_reencode",
+        lambda _p: False,
+    )
+    monkeypatch.setattr(
+        "media_studio.video.encode_with_loudness",
+        lambda *_a, **_k: pytest.fail(
+            "redundant encode_with_loudness must be skipped on single-pass export"
+        ),
+    )
+    monkeypatch.setattr(
+        "media_studio.video.qc_report",
+        lambda *_a, **_k: {
+            "ok": True,
+            "checks": {},
+            "engine_version": "0.21.0",
+            "render_path": "gpu",
+        },
+    )
+
+    res1 = render_promo_v2(
+        project, plan, auto=True, force=True, deliverables=("master-16x9",), fps=60
+    )
+    assert res1.gated is False
+    assert len(render_calls) == 2
+    assert list((root / "out" / "promo" / "ecproj").glob("*.ecproj"))
+    assert list((root / "out" / "promo" / "cache").glob("*.mp4"))
+
+    # Second render with force=True (overwrite deliverable) hits beat cache (0 scene renders)
+    render_calls.clear()
+    res2 = render_promo_v2(
+        project, plan, auto=True, force=True, deliverables=("master-16x9",), fps=60
+    )
+    assert res2.gated is False
+    assert render_calls == []
+
+    # Selective --beat 1 re-renders only beat 1 while hitting cache for beat 0
+    res3 = render_promo_v2(
+        project,
+        plan,
+        auto=True,
+        force=True,
+        beats=(1,),
+        deliverables=("master-16x9",),
+        fps=60,
+    )
+    assert res3.gated is False
+    assert render_calls == ["master-16x9-b01-scene.mp4"]
+
+    from media_studio.promo import qc_promo
+
+    monkeypatch.setattr(
+        "media_studio.promo.video.qc_report",
+        lambda *_a, **_k: {
+            "ok": True,
+            "width": 1920,
+            "height": 1080,
+            "fps": 60.0,
+            "checks": {"dimensions_match_aspect": True, "fps_at_least_30": True},
+        },
+    )
+    monkeypatch.setattr(
+        "media_studio.promo.peek",
+        lambda *_a, **_k: type("R", (), {"sheet": root / "out" / "promo" / "s.png"})(),
+    )
+    qc = qc_promo(project, deliverables=("master-16x9",), use_media_mcp=False)
+    deliv_qc = qc["deliverables"]["master-16x9"]
+    assert deliv_qc["engine_version"]
+    assert deliv_qc["render_path"] == "gpu"

@@ -262,3 +262,120 @@ def test_build_luxury_sfx_cues_adapts_to_beat_character():
     assert "sub-drop-40hz" not in cut1_ids
     assert "sub-drop-40hz" in cut2_ids
     assert "crystalline-impact-hit" in cut2_ids
+
+
+def test_build_sfx_cues_none_profile_returns_empty():
+    beats = (
+        PromoBeat(kind="hook", text="Hook", duration=2.0),
+        PromoBeat(kind="cta", text="CTA", duration=2.0),
+    )
+    sync = promo_music_sfx.BeatSyncPlan(
+        bpm=120.0,
+        beats=(0.0, 0.5, 1.0, 1.5, 2.0),
+        downbeats=(0.0, 2.0),
+        beat_starts=(0.0, 2.0),
+        effective_beats=beats,
+        total_duration=4.0,
+    )
+    assert promo_music_sfx.build_sfx_cues(sync, beats, profile="none") == []
+
+
+def test_build_sfx_cues_minimal_saas_caps_density_and_avoids_sub_drop_clutter():
+    beats = tuple(
+        PromoBeat(
+            kind="demo" if i % 2 else "feature",
+            text=f"Beat {i}",
+            duration=0.65,
+            template="saas-feature-card",
+        )
+        for i in range(12)
+    )
+    starts = tuple(round(i * 0.65, 4) for i in range(12))
+    total = round(12 * 0.65, 4)
+    sync = promo_music_sfx.BeatSyncPlan(
+        bpm=161.5,
+        beats=starts,
+        downbeats=starts[::4],
+        beat_starts=starts,
+        effective_beats=beats,
+        total_duration=total,
+    )
+
+    cues = promo_music_sfx.build_sfx_cues(sync, beats, profile="minimal-saas")
+    assert "minimal-saas" in promo_music_sfx.SFX_PROFILES
+    assert len(cues) >= 1
+    assert len(cues) <= int(max(1, total * 1.2))
+    assert (len(cues) / total) <= 1.2
+    ids = {c.path_or_id for c in cues}
+    assert "sub-drop-40hz" not in ids
+    assert "reverse-vacuum-riser" not in ids
+
+    # Tighter cap prioritizes cut impacts over intra-beat foley
+    tight = promo_music_sfx.build_sfx_cues(
+        sync, beats, profile="minimal-saas", max_cues_per_sec=0.5
+    )
+    assert len(tight) == int(max(1, total * 0.5))
+    assert all(c.layer in ("impact", "transition") for c in tight)
+
+
+def test_build_sfx_cues_kinetic_amv_and_unknown_profile():
+    beats = (
+        PromoBeat(kind="hook", text="Hook", duration=2.0, transition="whip"),
+        PromoBeat(kind="cta", text="CTA", duration=2.0, transition="cut"),
+    )
+    sync = promo_music_sfx.BeatSyncPlan(
+        bpm=161.5,
+        beats=(0.0, 0.37, 0.74, 1.11, 1.48, 1.85, 2.0),
+        downbeats=(0.0, 2.0),
+        beat_starts=(0.0, 2.0),
+        effective_beats=beats,
+        total_duration=4.0,
+        phrase_boundaries=(0.0, 2.0),
+    )
+    cues = promo_music_sfx.build_sfx_cues(sync, beats, profile="kinetic-amv")
+    assert len(cues) >= 1
+
+    with pytest.raises(promo_music_sfx.PromoMusicSfxError, match="Unknown sfx profile"):
+        promo_music_sfx.build_sfx_cues(sync, beats, profile="invalid-profile")
+
+
+def test_master_bgm_with_sfx_preserves_dynamic_range_lra(tmp_path: Path):
+    dyn_bgm = tmp_path / "dynamic-bgm.wav"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=220:sample_rate=48000:duration=2.5",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=220:sample_rate=48000:duration=2.5",
+            "-filter_complex",
+            "[0:a]volume=-24dB[a0];[1:a]volume=-6dB[a1];[a0][a1]concat=n=2:v=0:a=1[out]",
+            "-map",
+            "[out]",
+            "-c:a",
+            "pcm_s16le",
+            str(dyn_bgm),
+        ],
+        check=True,
+    )
+    cues = [sfx.SfxCue(path_or_id="ui-pop", at=2.5, gain_db=-4.0, layer="impact")]
+    out_wav = tmp_path / "mastered-dyn.wav"
+    promo_music_sfx.master_bgm_with_sfx(
+        dyn_bgm,
+        cues,
+        out_wav,
+        total_duration=5.0,
+        target_lufs=-14.0,
+        library_root=tmp_path,
+    )
+    loudness = audio.measure_loudness(out_wav)
+    assert loudness["lra"] >= 3.0
+    assert loudness["true_peak"] <= -1.0

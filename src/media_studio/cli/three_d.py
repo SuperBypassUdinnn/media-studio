@@ -57,6 +57,12 @@ def register_three_d_parser(subparsers: argparse._SubParsersAction) -> None:
     material.add_argument("--out", type=Path, default=None, help="where to write the bound model")
     material.add_argument("--render", action="store_true", help="also render a proof frame")
     material.add_argument("--proof-resolution", default="640x360")
+    material.add_argument(
+        "--backend",
+        choices=("auto", "blender", "materialcraft", "texturecraft"),
+        default="auto",
+        help="material backend: auto/blender (default), materialcraft, or texturecraft",
+    )
     material.set_defaults(func=cmd_3d_material)
 
     spin = three_d_sub.add_parser("turntable", help="render a turntable headlessly")
@@ -178,8 +184,23 @@ def cmd_3d_material(args: argparse.Namespace) -> int:
 
     load_fn = resolve_monkeypatchable("load_project", load_project)
     fetch_mat_fn = resolve_monkeypatchable("fetch_material", fetch_material)
+    backend = getattr(args, "backend", "auto")
     try:
         project = load_fn(args.project)
+        if backend == "materialcraft":
+            from media_studio.materialcraft import MaterialCraftSpec, synthesize_pbr_material
+
+            maps_dir = project.root / "assets" / "materials" / args.material
+            synthesize_pbr_material(MaterialCraftSpec(name=args.material), maps_dir)
+            print(f"{args.material}: synthesized PBR maps -> {maps_dir.relative_to(project.root)}")
+            return EXIT_OK
+        if backend == "texturecraft":
+            from media_studio.texturecraft import TextureCraftSpec, bake_mesh_textures
+
+            dest = args.out or annotate_output(project, args.model, "-baked.glb")
+            bake_mesh_textures(TextureCraftSpec(source_mesh=args.model), dest)
+            print(f"{args.material}: baked mesh -> {dest.relative_to(project.root)}")
+            return EXIT_OK
         material = fetch_mat_fn(project, args.material, resolution=args.resolution)
         staged_hdri = (
             fetch_hdri(project, args.hdri, resolution=args.resolution) if args.hdri else None

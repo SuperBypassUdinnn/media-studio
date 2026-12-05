@@ -24,10 +24,12 @@ Data & Logic Flow:
 Key Components:
     - BeatSyncPlan: Dataclass recording musical tempo, beat grid, snapped cut points,
       effective beats with updated durations, and total duration.
+    - SFX_PROFILES: Supported sound-design profiles (minimal-saas, luxury-cinematic,
+      kinetic-amv, none).
     - snap_beats_to_music: Aligns narrative beat boundaries to musical downbeats/beats.
     - resolve_sfx_path_or_id: Dispatches SFX identifier resolution between core bundled
       assets and expanded media library catalog items.
-    - build_luxury_sfx_cues: Choreographs layered transition and intra-beat foley cues.
+    - build_sfx_cues / build_luxury_sfx_cues: Profile-driven SFX cue choreography.
     - master_bgm_with_sfx: Executes FFmpeg filtergraph pipeline for sidechain ducking,
       EQ/ambience stem shaping, limiting, and loudness normalization.
 """
@@ -44,6 +46,8 @@ from media_studio import audio, library, sfx
 from media_studio.library import LIBRARY_ROOT
 from media_studio.promo import PromoBeat
 from media_studio.sfx import SfxCue
+
+SFX_PROFILES: tuple[str, ...] = ("minimal-saas", "luxury-cinematic", "kinetic-amv", "none")
 
 
 class PromoMusicSfxError(RuntimeError):
@@ -64,48 +68,38 @@ class BeatSyncPlan:
     phrase_boundaries: tuple[float, ...] = ()
 
 
-def resolve_sfx_path_or_id(path_or_id: str, *, library_root: Path = LIBRARY_ROOT) -> str:
-    """Resolve an SFX reference to a bundled asset id or filesystem path.
-
-    If ``path_or_id`` points to an existing file or a bundled pack asset, it is
-    returned directly. If it matches an expanded audio asset in the media library,
-    the absolute path to the library asset file is returned.
-    """
+def _lookup_sfx_asset(path_or_id: str, library_root: Path) -> tuple[str | None, Path | None]:
+    """Locate an SFX reference across filesystem, bundled pack, and library."""
     candidate = Path(path_or_id)
     if candidate.is_file():
-        return str(candidate.resolve())
-
-    # Check bundled pack files and manifest IDs.
-    bundled_wav = sfx.PACK_DIR / f"{path_or_id}.wav"
-    if bundled_wav.is_file():
-        return path_or_id
-
+        return str(candidate.resolve()), candidate
+    bundled = sfx.PACK_DIR / f"{path_or_id}.wav"
+    if bundled.is_file():
+        return path_or_id, bundled
     try:
-        bundled_entries = sfx.list_bundled_sfx()
-        if any(entry.id == path_or_id for entry in bundled_entries):
-            return path_or_id
+        for entry in sfx.list_bundled_sfx():
+            if entry.id == path_or_id:
+                return path_or_id, entry.path
     except Exception:
         pass
-
-    # Check media library for registered SFX assets.
     try:
         matches = library.search_assets(
-            query=path_or_id,
-            type="audio",
-            tags=["sfx"],
-            root=library_root,
+            query=path_or_id, type="audio", tags=["sfx"], root=library_root
         )
         if matches:
-            return str(matches[0].file_path.resolve())
-
-        all_audio_sfx = library.search_assets(type="audio", tags=["sfx"], root=library_root)
-        for entry in all_audio_sfx:
+            return str(matches[0].file_path.resolve()), matches[0].file_path
+        for entry in library.search_assets(type="audio", tags=["sfx"], root=library_root):
             if entry.id == path_or_id or entry.name.lower() == path_or_id.lower():
-                return str(entry.file_path.resolve())
+                return str(entry.file_path.resolve()), entry.file_path
     except Exception:
         pass
+    return None, None
 
-    return path_or_id
+
+def resolve_sfx_path_or_id(path_or_id: str, *, library_root: Path = LIBRARY_ROOT) -> str:
+    """Resolve an SFX reference to a bundled asset id or filesystem path."""
+    resolved, _ = _lookup_sfx_asset(path_or_id, library_root)
+    return resolved if resolved is not None else path_or_id
 
 
 def snap_beats_to_music(
@@ -242,195 +236,180 @@ def _snap_intra_beat(
     return round(t_nominal, 3)
 
 
-def build_luxury_sfx_cues(
+def _apply_density_cap(
+    cues: list[SfxCue],
+    cut_times: set[float],
+    total_duration: float,
+    max_cues_per_sec: float,
+) -> list[SfxCue]:
+    cap = int(max(1, total_duration * max_cues_per_sec))
+    if len(cues) <= cap:
+        return cues
+
+    def _priority(cue: SfxCue) -> tuple[int, float]:
+        cut_hit = cue.layer == "impact" and any(abs(cue.at - t) <= 1e-3 for t in cut_times)
+        rank = (
+            0
+            if cut_hit
+            else (1 if cue.layer == "impact" else (2 if cue.layer == "transition" else 3))
+        )
+        return (rank, cue.at)
+
+    kept = sorted(cues, key=_priority)[:cap]
+    kept.sort(key=lambda c: (c.at, c.layer))
+    return kept
+
+
+def build_sfx_cues(
     sync_plan: BeatSyncPlan,
     beats: tuple[PromoBeat, ...],
     *,
-    library_root: Path = LIBRARY_ROOT,
+    profile: str = "minimal-saas",
+    max_cues_per_sec: float | None = None,
+    library_root: Path | None = None,
 ) -> list[SfxCue]:
-    """Choreograph multi-layered transition and intra-beat luxury SFX cues.
+    """Choreograph profile-driven transition and intra-beat SFX cues.
 
-    Schedules pre-transition vacuum risers (with lead-in landing on the cut),
-    downbeat impact pairs (crystalline transient + 40Hz sub drop), and diegetic
-    intra-beat foley (magnetic cap click, metallic gleam shimmer, silk cloth sweep,
-    and crystal resonance) matched to visual motion peaks.
+    Supports ``"minimal-saas"`` (default, capped at ``<= 1.2/s`` without sub-drop
+    clutter), ``"luxury-cinematic"``, ``"kinetic-amv"``, and ``"none"``.
     """
-    cues: list[SfxCue] = []
+    if profile not in SFX_PROFILES:
+        raise PromoMusicSfxError(f"Unknown sfx profile {profile!r}; expected one of {SFX_PROFILES}")
     effective_beats = sync_plan.effective_beats or beats
     beat_starts = sync_plan.beat_starts
     total_duration = sync_plan.total_duration
+    if profile == "none" or total_duration <= 0.0:
+        return []
 
-    # 1. Transition boundaries between narrative beats
+    root = LIBRARY_ROOT if library_root is None else library_root
+    cues: list[SfxCue] = []
+    cut_times: set[float] = set()
+    phrase_bounds = sync_plan.phrase_boundaries
+
+    def add(
+        cid: str, at: float, gain: float = 0.0, lead_in: float = 0.0, layer: str = "transition"
+    ) -> None:
+        cues.append(
+            SfxCue(
+                path_or_id=resolve_sfx_path_or_id(cid, library_root=root),
+                at=at,
+                gain_db=gain,
+                lead_in_sec=round(lead_in, 3),
+                layer=layer,
+            )
+        )
+
     for i in range(1, len(effective_beats)):
         if i >= len(beat_starts):
             break
         t_cut = beat_starts[i]
         if t_cut <= 0.0 or t_cut > total_duration:
             continue
-        prev_dur = effective_beats[i - 1].duration
-        lead_in = min(0.85, max(0.2, prev_dur * 0.4))
+        cut_times.add(t_cut)
+        prev_beat = effective_beats[i - 1]
+        prev_dur = prev_beat.duration
 
-        riser_id = resolve_sfx_path_or_id("reverse-vacuum-riser", library_root=library_root)
-        impact_id = resolve_sfx_path_or_id("crystalline-impact-hit", library_root=library_root)
-        sub_id = resolve_sfx_path_or_id("sub-drop-40hz", library_root=library_root)
+        if profile == "minimal-saas":
+            if prev_beat.transition in (
+                "whip",
+                "whip_pan_left",
+                "whip_pan_right",
+                "slide_up",
+                "light_sweep",
+            ):
+                add("whip-air-transient", t_cut, -7.5, min(0.18, prev_dur * 0.15), "transition")
+            add("magnetic-cap-click", t_cut, -5.5, 0.0, "impact")
+        elif profile == "kinetic-amv":
+            add("whip-air-transient", t_cut, -4.0, min(0.22, prev_dur * 0.2), "transition")
+            near_phrase = any(abs(pb - t_cut) <= 0.15 for pb in phrase_bounds)
+            if _beat_character_at(sync_plan, t_cut) == "heavy" or near_phrase:
+                add("crystalline-impact-hit", t_cut, -2.5, 0.0, "impact")
+                add("sub-drop-40hz", t_cut, -4.5, 0.0, "impact")
+            else:
+                add("impact-hit", t_cut, -4.0, 0.0, "impact")
+        else:  # luxury-cinematic
+            if prev_beat.transition not in ("cut", "zoom_through"):
+                add(
+                    "reverse-vacuum-riser",
+                    t_cut,
+                    -2.0,
+                    min(0.85, max(0.2, prev_dur * 0.4)),
+                    "transition",
+                )
+            cut_char = _beat_character_at(sync_plan, t_cut)
+            if cut_char == "light":
+                add("silk-cloth-sweep", t_cut, -4.5, 0.0, "transition")
+                add("magnetic-cap-click", t_cut, -3.5, 0.0, "impact")
+            else:
+                add(
+                    "crystalline-impact-hit",
+                    t_cut,
+                    -1.5 if cut_char == "heavy" else -3.5,
+                    0.0,
+                    "impact",
+                )
+                add("sub-drop-40hz", t_cut, -3.0 if cut_char == "heavy" else -6.0, 0.0, "impact")
 
-        # Reverse vacuum suction riser leading into an in-motion transition.
-        # Hard cuts and in-scene zoom-throughs carry their own momentum: no riser.
-        if effective_beats[i - 1].transition not in ("cut", "zoom_through"):
-            cues.append(
-                SfxCue(
-                    path_or_id=riser_id,
-                    at=t_cut,
-                    lead_in_sec=round(lead_in, 3),
-                    gain_db=-2.0,
-                    layer="transition",
-                )
-            )
-
-        # Downbeat impact stack scaled by beat character at the cut point
-        cut_char = _beat_character_at(sync_plan, t_cut)
-        if cut_char == "light":
-            sweep_id = resolve_sfx_path_or_id("silk-cloth-sweep", library_root=library_root)
-            cues.append(SfxCue(path_or_id=sweep_id, at=t_cut, gain_db=-4.5, layer="transition"))
-            cues.append(
-                SfxCue(
-                    path_or_id=resolve_sfx_path_or_id(
-                        "magnetic-cap-click", library_root=library_root
-                    ),
-                    at=t_cut,
-                    gain_db=-3.5,
-                    layer="impact",
-                )
-            )
-        else:
-            cues.append(
-                SfxCue(
-                    path_or_id=impact_id,
-                    at=t_cut,
-                    gain_db=-1.5 if cut_char == "heavy" else -3.5,
-                    layer="impact",
-                )
-            )
-            cues.append(
-                SfxCue(
-                    path_or_id=sub_id,
-                    at=t_cut,
-                    gain_db=-3.0 if cut_char == "heavy" else -6.0,
-                    layer="impact",
-                )
-            )
-
-    # 2. Intra-beat motion foley and diegetic accents
     for i, beat in enumerate(effective_beats):
-        if i >= len(beat_starts):
-            break
-        t_start = beat_starts[i]
-        dur = beat.duration
-        if dur <= 0.0:
+        if i >= len(beat_starts) or beat.duration <= 0.0:
             continue
-
-        # Opening intro impact at start of video
-        if i == 0:
-            intro_hit = resolve_sfx_path_or_id("crystalline-impact-hit", library_root=library_root)
-            intro_sub = resolve_sfx_path_or_id("sub-drop-40hz", library_root=library_root)
-            cues.append(
-                SfxCue(
-                    path_or_id=intro_hit,
-                    at=0.0,
-                    gain_db=-2.0,
-                    layer="impact",
-                )
-            )
-            cues.append(
-                SfxCue(
-                    path_or_id=intro_sub,
-                    at=0.0,
-                    gain_db=-3.5,
-                    layer="impact",
-                )
-            )
-
+        t_start, dur = beat_starts[i], beat.duration
         has_visual = bool(beat.card_3d or beat.template or getattr(beat, "scene", None))
-        # Tactile click snapped to intra-beat musical onset (cards, templates, demo, custom scene)
+
+        if i == 0 and profile == "luxury-cinematic":
+            add("crystalline-impact-hit", 0.0, -2.0, 0.0, "impact")
+            add("sub-drop-40hz", 0.0, -3.5, 0.0, "impact")
+
         if has_visual or beat.kind in ("demo", "feature"):
-            click_id = resolve_sfx_path_or_id("magnetic-cap-click", library_root=library_root)
             t_click = _snap_intra_beat(sync_plan, t_start + min(0.45, dur * 0.28), t_start, dur)
             if t_click <= total_duration:
-                cues.append(
-                    SfxCue(
-                        path_or_id=click_id,
-                        at=t_click,
-                        gain_db=-4.0,
-                        layer="foley",
+                if profile == "luxury-cinematic":
+                    add("magnetic-cap-click", t_click, -4.0, 0.0, "foley")
+                else:
+                    add(
+                        "ui-pop", t_click, -7.5 if profile == "minimal-saas" else -5.5, 0.0, "foley"
                     )
-                )
 
-        # Silk cloth sweep on visual entries and hook/demo text
-        if beat.svg_queries or beat.kind in ("hook", "demo"):
-            sweep_id = resolve_sfx_path_or_id("silk-cloth-sweep", library_root=library_root)
+        if profile == "luxury-cinematic" and (beat.svg_queries or beat.kind in ("hook", "demo")):
             t_sweep = round(t_start + min(0.3, dur * 0.15), 3)
             if t_sweep <= total_duration:
-                cues.append(
-                    SfxCue(
-                        path_or_id=sweep_id,
-                        at=t_sweep,
-                        gain_db=-6.0,
-                        layer="foley",
-                    )
-                )
+                add("silk-cloth-sweep", t_sweep, -6.0, 0.0, "foley")
 
-        # Shimmer and crystal-glass accents are opt-in via beat.sfx_layers only;
-        # auto-stacking them on every card scene buried the music bed (43-cue mix).
-
-        # Explicit extra sfx_layers specified on beat
         for idx, extra_sfx in enumerate(beat.sfx_layers):
             if not extra_sfx:
                 continue
-            extra_id = resolve_sfx_path_or_id(extra_sfx, library_root=library_root)
             t_extra = round(t_start + min(dur - 0.2, (idx + 1) * 0.5), 3)
             if t_extra <= total_duration:
-                cues.append(
-                    SfxCue(
-                        path_or_id=extra_id,
-                        at=t_extra,
-                        gain_db=-3.0,
-                        layer="foley",
-                    )
-                )
+                add(extra_sfx, t_extra, -3.5, 0.0, "foley")
 
     cues.sort(key=lambda c: (c.at, c.layer))
+    cap_rate = 1.2 if (profile == "minimal-saas" and max_cues_per_sec is None) else max_cues_per_sec
+    if cap_rate is not None:
+        cues = _apply_density_cap(cues, cut_times, total_duration, cap_rate)
     return cues
+
+
+def build_luxury_sfx_cues(
+    sync_plan: BeatSyncPlan,
+    beats: tuple[PromoBeat, ...],
+    *,
+    library_root: Path | None = None,
+) -> list[SfxCue]:
+    """Delegate to ``build_sfx_cues(..., profile="luxury-cinematic")``."""
+    return build_sfx_cues(
+        sync_plan,
+        beats,
+        profile="luxury-cinematic",
+        max_cues_per_sec=None,
+        library_root=library_root,
+    )
 
 
 def _resolve_cue_file(path_or_id: str, library_root: Path) -> Path:
     """Resolve a cue identifier to an on-disk Path, checking filesystem, pack, and library."""
-    candidate = Path(path_or_id)
-    if candidate.is_file():
-        return candidate
-
-    bundled = sfx.PACK_DIR / f"{path_or_id}.wav"
-    if bundled.is_file():
-        return bundled
-
-    try:
-        for entry in sfx.list_bundled_sfx():
-            if entry.id == path_or_id:
-                return entry.path
-    except Exception:
-        pass
-
-    try:
-        matches = library.search_assets(
-            query=path_or_id,
-            type="audio",
-            tags=["sfx"],
-            root=library_root,
-        )
-        if matches:
-            return matches[0].file_path
-    except Exception:
-        pass
-
+    _, resolved = _lookup_sfx_asset(path_or_id, library_root)
+    if resolved is not None:
+        return resolved
     raise PromoMusicSfxError(f"SFX asset not found: {path_or_id}")
 
 
@@ -441,6 +420,7 @@ def master_bgm_with_sfx(
     *,
     total_duration: float,
     target_lufs: float = -14.0,
+    target_lra: float = 11.0,
     library_root: Path = LIBRARY_ROOT,
 ) -> Path:
     """Master background music and SFX cues into a finished, broadcast-ready audio stem.
@@ -448,7 +428,7 @@ def master_bgm_with_sfx(
     Seamlessly loops/trims ``music_path`` to ``total_duration``, shapes the SFX stem
     with high-shelf presence EQ and stereo room ambience, applies transient sidechain
     ducking to the BGM bed under heavy impact hits, limits peaks to -1.5 dBTP, and
-    normalizes loudness to ``target_lufs``.
+    normalizes loudness to ``target_lufs`` while preserving ``LRA >= 3.0 LU``.
     """
     if total_duration <= 0.0:
         raise PromoMusicSfxError(f"total_duration must be positive, got {total_duration}")
@@ -459,6 +439,7 @@ def master_bgm_with_sfx(
 
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
+    lra = max(3.0, float(target_lra))
 
     for cue in cues:
         if cue.at < 0.0:
@@ -478,9 +459,9 @@ def master_bgm_with_sfx(
     )
 
     if not cues:
-        parts.append("[bgm]alimiter=limit=0.84[limited]")
+        parts.append("[bgm]alimiter=limit=0.84:level=disabled[limited]")
         parts.append(
-            f"[limited]loudnorm=I={target_lufs}:TP=-1.5:LRA=11:linear=true:print_format=none[out]"
+            f"[limited]loudnorm=I={target_lufs}:TP=-1.5:LRA={lra:.1f}:linear=true:print_format=none[out]"
         )
     else:
         resolved_paths = [_resolve_cue_file(c.path_or_id, library_root) for c in cues]
@@ -506,27 +487,31 @@ def master_bgm_with_sfx(
                 "[sfx_all]"
             )
 
-        parts.append("[sfx_all]asplit=2[sfx_dry][sfx_sc_raw]")
-        parts.append(f"[sfx_sc_raw]apad=whole_dur={total_duration:.6f}[sfx_sc_pad]")
+        parts.append(
+            f"[sfx_all]apad=whole_dur={total_duration:.6f},"
+            f"atrim=0:{total_duration:.6f},asetpts=PTS-STARTPTS,"
+            "asplit=2[sfx_dry][sfx_sc_pad]"
+        )
 
         # High-shelf clarity EQ and subtle stereo room ambience
         parts.append(
             "[sfx_dry]highshelf=f=3500:gain=2.5:width_type=q:width=0.7,"
-            "aecho=in_gain=0.85:out_gain=0.7:delays=30|50:decays=0.2|0.15[sfx_shaped]"
+            f"aecho=in_gain=0.85:out_gain=0.7:delays=30|50:decays=0.2|0.15,"
+            f"atrim=0:{total_duration:.6f},asetpts=PTS-STARTPTS[sfx_shaped]"
         )
 
-        # Sidechain compressor ducks music under heavy impact/SFX transients
+        # Gentle sidechain compressor ducks music under heavy impact/SFX transients
         parts.append(
             "[bgm][sfx_sc_pad]sidechaincompress="
-            "threshold=0.08:ratio=3.0:attack=15:release=250:makeup=1[ducked_bgm]"
+            "threshold=0.12:ratio=2.2:attack=15:release=250:makeup=1[ducked_bgm]"
         )
 
         parts.append(
             "[ducked_bgm][sfx_shaped]amix=inputs=2:duration=first:dropout_transition=0[mix]"
         )
-        parts.append("[mix]alimiter=limit=0.84[limited]")
+        parts.append("[mix]alimiter=limit=0.84:level=disabled[limited]")
         parts.append(
-            f"[limited]loudnorm=I={target_lufs}:TP=-1.5:LRA=11:linear=true:print_format=none[out]"
+            f"[limited]loudnorm=I={target_lufs}:TP=-1.5:LRA={lra:.1f}:linear=true:print_format=none[out]"
         )
 
     cmd: list[str] = [

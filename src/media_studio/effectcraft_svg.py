@@ -173,6 +173,7 @@ def paste_svg_assembly_commands(
     front_color: str | None = None,
     bevel_color: str | None = None,
     side_color: str | None = None,
+    preserve_shape_colors: bool = False,
     scale_percent: float = 100.0,
 ) -> list[dict[str, Any]]:
     """Build commands to paste SVG markup as a Shape layer with trim draw-on.
@@ -181,7 +182,9 @@ def paste_svg_assembly_commands(
     then optional threeD/motionBlur switches, trim end keyframes (0% to 100%), and
     a staggered 3D entrance (scale, rotationY, position) beginning at stagger_delay.
     ``scale_percent`` overrides the settled scale so small intrinsic SVG icons can
-    be fitted to the composition.
+    be fitted to the composition. When ``preserve_shape_colors`` is True, 3D
+    extrusion skips overriding ``frontColor`` so each SVG shape retains its own
+    fill and stroke colors on the front face.
     """
 
     commands: list[dict[str, Any]] = []
@@ -217,7 +220,7 @@ def paste_svg_assembly_commands(
                 },
             }
         )
-        if front_color is not None:
+        if front_color is not None and not preserve_shape_colors:
             commands.append(
                 {
                     "id": "layer.addShapeItem",
@@ -269,14 +272,16 @@ def paste_svg_assembly_commands(
                 }
             )
 
-    # Trim draw-on: start hidden, end drawn over the duration.
+    # Trim draw-on: start hidden, finish inside [0.0, duration].
+    t_trim_end = max(0.0, float(duration))
+    t_trim_start = max(0.0, min(t_trim_end * 0.5, float(stagger_delay)))
     commands.append(
         {
             "id": "prop.addKey",
             "params": {
                 "layer": name,
                 "path": "contents/trim/end",
-                "time": stagger_delay,
+                "time": round(t_trim_start, 4),
                 "value": 0.0,
             },
         }
@@ -287,7 +292,7 @@ def paste_svg_assembly_commands(
             "params": {
                 "layer": name,
                 "path": "contents/trim/end",
-                "time": stagger_delay + float(duration),
+                "time": round(t_trim_end, 4),
                 "value": 100.0,
             },
         }
@@ -376,9 +381,10 @@ def render_svg_assembly_comp(
     front_color: str | None = None,
     bevel_color: str | None = None,
     side_color: str | None = None,
+    preserve_shape_colors: bool = False,
     scale_percent: float | None = None,
     fit_fraction: float = 0.42,
-    render_fps: float = 30.0,
+    render_fps: float | None = None,
     gpu: str = "auto",
 ) -> Path:
     """Build and render an SVG paste assembly to transparent ProRes 4444 .mov.
@@ -398,7 +404,9 @@ def render_svg_assembly_comp(
     if position is None:
         position = [float(width) / 2.0, float(height) / 2.0, 0.0]
 
-    sanitized = sanitize_svg_for_effectcraft(svg_markup, default_color=front_color)
+    sanitized = sanitize_svg_for_effectcraft(
+        svg_markup, default_color=None if preserve_shape_colors else front_color
+    )
     if scale_percent is None:
         intrinsic_w, intrinsic_h = _svg_intrinsic_size(sanitized)
         stage_size = min(float(width), float(height)) * float(fit_fraction)
@@ -433,10 +441,12 @@ def render_svg_assembly_comp(
             front_color=front_color,
             bevel_color=bevel_color,
             side_color=side_color,
+            preserve_shape_colors=preserve_shape_colors,
             scale_percent=scale_percent,
         )
     )
 
+    effective_render_fps = float(fps if render_fps is None else render_fps)
     runner = EffectCraftRunner()
     runner.run_commands(commands, save_as=ecproj, empty=True)
     result = runner.render_comp(
@@ -445,7 +455,7 @@ def render_svg_assembly_comp(
         format="prores",
         channels="rgba",
         prores_profile="4444",
-        fps=render_fps,
+        fps=effective_render_fps,
         gpu=gpu,
     )
     if not result.ok or not output.exists():

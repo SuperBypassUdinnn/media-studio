@@ -216,3 +216,261 @@ def test_build_custom_scene_self_lit_glow_pulse_and_color_wave(tmp_path: Path) -
         and c["params"].get("path") == "transform/poi"
         for c in cmds
     )
+
+
+def test_render_custom_scene_frame_uses_canonical_comp_res_and_scales(tmp_path: Path) -> None:
+    seen: list[dict[str, object]] = []
+
+    class _FakeRunner:
+        def run_commands(self, cmds, *, empty: bool = False, save_as: Path | None = None) -> None:
+            comp = next(c["params"] for c in cmds if c["id"] == "comp.new")
+            seen.append({"comp_w": comp["width"], "comp_h": comp["height"], "save_as": save_as})
+            if save_as is not None:
+                save_as.parent.mkdir(parents=True, exist_ok=True)
+                save_as.write_text("{}", encoding="utf-8")
+
+        def render_frame(
+            self,
+            project_path: Path,
+            output_png: Path,
+            seconds: float = 0.0,
+            comp: str | None = None,
+            transparent: bool = True,
+            scale: float = 1.0,
+            timeout: int = 15,
+        ) -> Path:
+            seen.append({"scale": scale, "seconds": seconds, "transparent": transparent})
+            w = max(1, round(int(seen[0]["comp_w"]) * scale))
+            h = max(1, round(int(seen[0]["comp_h"]) * scale))
+            Image.new("RGBA", (w, h), (15, 23, 42, 255)).save(output_png)
+            return output_png
+
+    out_landscape = tmp_path / "sb_16x9.png"
+    effectcraft_scene.render_custom_scene_frame(
+        {"stage": {"background": "#0B1020"}, "layers": []},
+        out_landscape,
+        width=640,
+        height=360,
+        duration=2.0,
+        runner=_FakeRunner(),  # type: ignore[arg-type]
+    )
+    assert seen[0]["comp_w"] == 1920
+    assert seen[0]["comp_h"] == 1080
+    assert seen[1]["scale"] == pytest.approx(640 / 1920, abs=1e-3)
+    with Image.open(out_landscape) as im:
+        assert im.size == (640, 360)
+
+    seen.clear()
+    out_portrait = tmp_path / "sb_9x16.png"
+    effectcraft_scene.render_custom_scene_frame(
+        {"stage": {"background": "#0B1020"}, "layers": []},
+        out_portrait,
+        width=360,
+        height=640,
+        duration=2.0,
+        runner=_FakeRunner(),  # type: ignore[arg-type]
+    )
+    assert seen[0]["comp_w"] == 1080
+    assert seen[0]["comp_h"] == 1920
+    assert seen[1]["scale"] == pytest.approx(360 / 1080, abs=1e-3)
+    with Image.open(out_portrait) as im:
+        assert im.size == (360, 640)
+
+
+def test_build_custom_scene_animates_html_video_layer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    html_card = tmp_path / "dashboard.html"
+    html_card.write_text("<html><body>Live UI</body></html>", encoding="utf-8")
+    motion_calls: list[dict[str, object]] = []
+    still_calls: list[Path] = []
+
+    def _fake_render_html_motion(template, **kwargs):
+        motion_calls.append({"template": Path(template), **kwargs})
+        out = Path(kwargs["output"])
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"fake-prores-alpha-mov")
+        return type("Res", (), {"output": out})()
+
+    def _fake_render_still(template, **kwargs):
+        still_calls.append(Path(template))
+        out = Path(kwargs["output"])
+        out.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGBA", (200, 120), (255, 255, 255, 255)).save(out)
+        return out
+
+    monkeypatch.setattr("media_studio.html_motion.render_html_motion", _fake_render_html_motion)
+    monkeypatch.setattr("media_studio.html_motion.render_html_still_png", _fake_render_still)
+
+    spec = {
+        "stage": {"background": "#0B1020"},
+        "layers": [
+            {
+                "type": "card",
+                "name": "live_card",
+                "html": str(html_card),
+                "animate_html": True,
+                "card_width": 960,
+                "card_height": 600,
+                "start_time": 0.25,
+                "motion_blur": True,
+            },
+            {
+                "type": "html_video",
+                "name": "drawer_vid",
+                "html": str(html_card),
+                "html_duration": 1.8,
+                "card_width": 800,
+                "card_height": 500,
+            },
+            {
+                "type": "card",
+                "name": "static_card",
+                "html": str(html_card),
+            },
+        ],
+    }
+
+    cmds = effectcraft_scene.build_custom_scene_commands(
+        spec, width=1920, height=1080, duration=3.0, fps=60.0, scratch=tmp_path / "s"
+    )
+    assert len(motion_calls) == 2
+    assert motion_calls[0]["transparent"] is True
+    assert motion_calls[0]["width"] == 960
+    assert motion_calls[0]["height"] == 600
+    assert motion_calls[0]["duration"] == pytest.approx(3.0)
+    assert motion_calls[1]["duration"] == pytest.approx(1.8)
+    assert len(still_calls) == 1
+
+    imported_paths = [c["params"]["paths"][0] for c in cmds if c["id"] == "file.import"]
+    assert sum(p.endswith(".mov") for p in imported_paths) == 2
+    assert sum(p.endswith(".png") for p in imported_paths) == 1
+    assert any(
+        c["id"] == "layer.timing" and c["params"].get("start") == pytest.approx(0.25) for c in cmds
+    )
+    mov_name = Path(imported_paths[0]).name
+    assert any(
+        c["id"] == "material.set"
+        and c["params"].get("acceptsLights") is False
+        and c["params"].get("layers") == [mov_name]
+        for c in cmds
+    )
+    assert not any(
+        c["id"] == "prop.set"
+        and c["params"].get("layer") == mov_name
+        and c["params"].get("path") == "transform/scale"
+        for c in cmds
+    )
+
+
+def test_continuous_world_merges_beats_with_portal_wipe(tmp_path: Path) -> None:
+    from media_studio import effectcraft_scene_world
+    from media_studio.promo import PromoPlan
+
+    beat0 = PromoBeat(
+        kind="hook",
+        text="Dark Stage",
+        duration=2.0,
+        world_group="hero_flow",
+        transition="portal_wipe",
+        scene={
+            "stage": {"background": "#0B1020"},
+            "layers": [{"type": "text", "name": "headline", "text": "Dark Stage"}],
+        },
+    )
+    beat1 = PromoBeat(
+        kind="demo",
+        text="Light Stage",
+        duration=2.5,
+        world_group="hero_flow",
+        scene={
+            "stage": {"background": "#F4F7FC"},
+            "layers": [{"type": "text", "name": "headline", "text": "Light Stage"}],
+        },
+    )
+    plan = PromoPlan(
+        project_slug="world-demo",
+        aspects=("16:9",),
+        script="Dark Stage. Light Stage.",
+        beats=(beat0, beat1),
+        estimated_gen_calls=0,
+        references=(),
+        total_duration=4.5,
+        composer="v2",
+        continuous_world=True,
+    )
+    restored = PromoPlan.from_dict(plan.to_dict())
+    assert restored.continuous_world is True
+    assert restored.beats[0].world_group == "hero_flow"
+
+    groups = effectcraft_scene_world.group_contiguous_world_beats(
+        restored.beats, continuous_world=restored.continuous_world
+    )
+    assert len(groups) == 1 and len(groups[0]) == 2
+
+    cmds = effectcraft_scene_world.build_continuous_world_commands(
+        [
+            (beat0.scene or {}, beat0.duration, beat0.transition),
+            (beat1.scene or {}, beat1.duration, beat1.transition),
+        ],
+        width=1920,
+        height=1080,
+        fps=60.0,
+        scratch=tmp_path / "w",
+    )
+    comps = [c for c in cmds if c["id"] == "comp.new"]
+    assert len(comps) == 1
+    assert comps[0]["params"]["duration"] == pytest.approx(4.5)
+    assert any(
+        c["id"] == "layer.newShape" and "portal_wipe" in str(c["params"].get("name", ""))
+        for c in cmds
+    )
+    assert any(
+        c["id"] == "prop.addKey"
+        and "portal_wipe" in str(c["params"].get("layer", ""))
+        and c["params"].get("path") == "transform/scale"
+        and c["params"].get("value") == [320.0, 320.0, 100.0]
+        for c in cmds
+    )
+    assert any(
+        c["id"] == "layer.timing" and c["params"].get("start") == pytest.approx(2.0) for c in cmds
+    )
+
+
+def test_continuous_world_disambiguates_imported_cards_and_preserves_sub_beat_timing(
+    tmp_path: Path,
+) -> None:
+    from media_studio import effectcraft_scene_world
+
+    shared_card = tmp_path / "card.png"
+    Image.new("RGBA", (320, 200), (59, 130, 246, 255)).save(shared_card)
+
+    beat0_scene = {
+        "stage": {"background": "#0B1020"},
+        "layers": [{"type": "card", "path": str(shared_card)}],
+    }
+    beat1_scene = {
+        "stage": {"background": "#F4F7FC"},
+        "layers": [{"type": "card", "path": str(shared_card), "start_time": 0.35}],
+    }
+    cmds = effectcraft_scene_world.build_continuous_world_commands(
+        [(beat0_scene, 2.0, "portal_wipe"), (beat1_scene, 2.5, "portal_wipe")],
+        width=1920,
+        height=1080,
+        fps=60.0,
+        scratch=tmp_path / "w_cards",
+    )
+    imported = [Path(c["params"]["paths"][0]) for c in cmds if c["id"] == "file.import"]
+    assert len(imported) == 2
+    assert imported[0].name == "w00_l00_card.png"
+    assert imported[1].name == "w01_l00_card.png"
+    assert imported[0].is_file() and imported[1].is_file()
+
+    card1_timings = [
+        c["params"]
+        for c in cmds
+        if c["id"] == "layer.timing" and "w01_l00_card.png" in (c["params"].get("layers") or [])
+    ]
+    assert len(card1_timings) == 1
+    assert card1_timings[0]["start"] == pytest.approx(2.35)
+    assert card1_timings[0]["out"] == pytest.approx(4.5)

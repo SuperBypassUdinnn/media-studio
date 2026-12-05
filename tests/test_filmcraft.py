@@ -270,3 +270,14 @@ def test_inspect_project_and_sequence(tmp_path):
         )
         data = runner.inspect(project, target="project")
         assert "sequences" in data
+
+
+def test_filmcraft_runner_uses_craft_adapter(tmp_path: Path) -> None:
+    from media_studio.craft_adapter import CraftAppAdapter
+
+    fake_cli = tmp_path / "filmcraft-cli"
+    fake_cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_cli.chmod(0o755)
+    runner = FilmCraftRunner(cli_path=fake_cli)
+    assert isinstance(runner._adapter, CraftAppAdapter)
+    assert runner._adapter.dialect.app == "filmcraft"
