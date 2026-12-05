@@ -487,13 +487,17 @@ def master_bgm_with_sfx(
                 "[sfx_all]"
             )
 
-        parts.append("[sfx_all]asplit=2[sfx_dry][sfx_sc_raw]")
-        parts.append(f"[sfx_sc_raw]apad=whole_dur={total_duration:.6f}[sfx_sc_pad]")
+        parts.append(
+            f"[sfx_all]apad=whole_dur={total_duration:.6f},"
+            f"atrim=0:{total_duration:.6f},asetpts=PTS-STARTPTS,"
+            "asplit=2[sfx_dry][sfx_sc_pad]"
+        )
 
         # High-shelf clarity EQ and subtle stereo room ambience
         parts.append(
             "[sfx_dry]highshelf=f=3500:gain=2.5:width_type=q:width=0.7,"
-            "aecho=in_gain=0.85:out_gain=0.7:delays=30|50:decays=0.2|0.15[sfx_shaped]"
+            f"aecho=in_gain=0.85:out_gain=0.7:delays=30|50:decays=0.2|0.15,"
+            f"atrim=0:{total_duration:.6f},asetpts=PTS-STARTPTS[sfx_shaped]"
         )
 
         # Gentle sidechain compressor ducks music under heavy impact/SFX transients

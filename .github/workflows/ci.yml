@@ -20,7 +20,7 @@ jobs:
       - name: Install system dependencies (FFmpeg, Inkscape, Melt, Potrace, DejaVu Fonts, DBus)
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg inkscape melt potrace fonts-dejavu-core dbus
+          sudo apt-get install -y ffmpeg inkscape melt potrace fonts-dejavu-core dbus espeak-ng
           mkdir -p /tmp/opencode
       - name: Install Python Linters & Test tools
         run: |
