@@ -13,8 +13,9 @@ Key Components:
     - ``hex_to_rgba``
     - ``resolve_vec3`` / ``resolve_size2``
     - ``animate_prop_commands``
-    - ``materialize_card_png``
+    - ``materialize_card_media`` / ``materialize_card_png``
     - ``stage_commands``
+    - ``resolve_preview_geometry`` / ``ensure_exact_png_size``
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
-from media_studio import effectcraft_3d, html_motion
+from media_studio import effectcraft_3d, effectcraft_svg, html_motion
 from media_studio.effectcraft import EffectCraftError
 
 
@@ -286,7 +287,7 @@ def animate_prop_commands(
     return cmds
 
 
-def materialize_card_png(
+def materialize_card_media(
     layer: dict[str, Any],
     scratch: Path,
     *,
@@ -294,7 +295,12 @@ def materialize_card_png(
     height: int,
     base_dir: Path | None,
     index: int,
+    duration: float = 3.0,
+    fps: float = 60.0,
+    animate_html: bool = False,
 ) -> Path:
+    """Resolve a card layer to either a static PNG or an alpha HTML motion ``.mov``."""
+
     if layer.get("html"):
         raw_html = Path(str(layer["html"]))
         html_path = (
@@ -302,6 +308,25 @@ def materialize_card_png(
         )
         card_w = int(layer.get("card_width", max(600, round(width * 0.68))))
         card_h = int(layer.get("card_height", max(450, round(height * 0.68))))
+        transparent = bool(layer.get("transparent", True))
+        if animate_html:
+            clip_dur = max(0.1, float(layer.get("html_duration", duration)))
+            clip_fps = max(1, round(float(layer.get("html_fps", fps))))
+            key_str = f"mov:{index}:{html_path}:{card_w}x{card_h}:{clip_dur:.3f}:{clip_fps}"
+            digest = hashlib.sha256(key_str.encode()).hexdigest()[:10]
+            out_mov = scratch / f"card_{index:02d}_{digest}.mov"
+            res = html_motion.render_html_motion(
+                html_path,
+                output=out_mov,
+                params=dict(layer.get("params") or {}),
+                width=card_w,
+                height=card_h,
+                fps=clip_fps,
+                duration=clip_dur,
+                transparent=transparent,
+            )
+            return Path(getattr(res, "output", out_mov))
+
         dpr = float(layer.get("dpr", 2.0))
         key_str = f"{index}:{html_path}:{card_w}x{card_h}:{dpr}"
         digest = hashlib.sha256(key_str.encode()).hexdigest()[:10]
@@ -312,7 +337,7 @@ def materialize_card_png(
             params=dict(layer.get("params") or {}),
             width=card_w,
             height=card_h,
-            transparent=bool(layer.get("transparent", True)),
+            transparent=transparent,
             time_sec=float(layer.get("time_sec", 0.5)),
             device_scale_factor=dpr,
         )
@@ -322,6 +347,26 @@ def materialize_card_png(
     if not img_path.is_file():
         raise EffectCraftError(f"scene layer image/card not found: {img_path}")
     return img_path
+
+
+def materialize_card_png(
+    layer: dict[str, Any],
+    scratch: Path,
+    *,
+    width: int,
+    height: int,
+    base_dir: Path | None,
+    index: int,
+) -> Path:
+    return materialize_card_media(
+        layer,
+        scratch,
+        width=width,
+        height=height,
+        base_dir=base_dir,
+        index=index,
+        animate_html=False,
+    )
 
 
 def stage_commands(
@@ -396,3 +441,140 @@ def stage_commands(
                 }
             )
     return cmds
+
+
+def resolve_preview_geometry(
+    width: int,
+    height: int,
+    *,
+    canonical_width: int | None = None,
+    canonical_height: int | None = None,
+) -> tuple[int, int, float]:
+    """Return canonical comp dimensions and EffectCraft render scale for 1:1 framing."""
+
+    w = max(1, int(width))
+    h = max(1, int(height))
+    if canonical_width is not None and canonical_height is not None:
+        base_w = max(1, int(canonical_width))
+        base_h = max(1, int(canonical_height))
+    elif w >= h:
+        base_w = max(1920, w)
+        base_h = max(1, round(base_w * (h / w)))
+    else:
+        base_h = max(1920, h)
+        base_w = max(1, round(base_h * (w / h)))
+    scale = round(float(w) / float(base_w), 4)
+    return base_w, base_h, max(0.05, scale)
+
+
+def layer_timing_commands(layer_name: str, layer: dict[str, Any]) -> list[dict[str, Any]]:
+    """Emit ``layer.timing`` when a layer declares explicit start/in/out bounds."""
+
+    if not any(k in layer for k in ("start_time", "in_point", "out_point")):
+        return []
+    params: dict[str, Any] = {"layers": [layer_name]}
+    if "start_time" in layer:
+        params["start"] = float(layer["start_time"])
+    if "in_point" in layer:
+        params["in"] = float(layer["in_point"])
+    if "out_point" in layer:
+        params["out"] = float(layer["out_point"])
+    return [{"id": "layer.timing", "params": params}]
+
+
+def import_media_file_commands(
+    asset_path: Path,
+    layer: dict[str, Any],
+    scratch_dir: Path,
+    *,
+    index: int,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Copy a materialized media file into ``scratch_dir`` and emit ``file.import``."""
+
+    target_file = scratch_dir / f"l{index:02d}_{asset_path.name}"
+    if asset_path.resolve() != target_file.resolve():
+        target_file.write_bytes(asset_path.read_bytes())
+    name = target_file.name
+    cmds: list[dict[str, Any]] = [
+        {"id": "file.import", "params": {"paths": [str(target_file)], "addToComp": True}},
+        *layer_timing_commands(name, layer),
+    ]
+    return name, cmds
+
+
+def import_card_layer_commands(
+    layer: dict[str, Any],
+    scratch_dir: Path,
+    *,
+    width: int,
+    height: int,
+    base_dir: Path | None,
+    index: int,
+    duration: float,
+    fps: float,
+    animate_html: bool,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Materialize a card/image/HTML-video layer and return ``(layer_name, commands)``."""
+
+    asset_path = materialize_card_media(
+        layer,
+        scratch_dir,
+        width=width,
+        height=height,
+        base_dir=base_dir,
+        index=index,
+        duration=duration,
+        fps=fps,
+        animate_html=animate_html,
+    )
+    return import_media_file_commands(asset_path, layer, scratch_dir, index=index)
+
+
+def paste_svg_layer_commands(
+    name: str,
+    svg_markup: str,
+    layer: dict[str, Any],
+    *,
+    duration: float,
+) -> list[dict[str, Any]]:
+    """Build ``edit.pasteSvg``, optional trim draw-on, and 3D extrusion commands."""
+
+    preserve = bool(layer.get("preserve_shape_colors", False))
+    default_col = str(layer["front_color"]) if layer.get("front_color") and not preserve else None
+    clean = effectcraft_svg.sanitize_svg_for_effectcraft(svg_markup, default_color=default_col)
+    cmds: list[dict[str, Any]] = [{"id": "edit.pasteSvg", "params": {"svg": clean, "name": name}}]
+    if layer.get("trim"):
+        cmds.append({"id": "layer.addShapeItem", "params": {"layer": name, "kind": "trim"}})
+        t0 = float(layer.get("trim_delay", 0.05))
+        t1 = min(duration, t0 + float(layer.get("trim_duration", 0.8)))
+        for t_val, pct in ((t0, 0.0), (t1, 100.0)):
+            p = {"layer": name, "path": "contents/trim/end", "time": round(t_val, 4), "value": pct}
+            cmds.append({"id": "prop.addKey", "params": p})
+    if layer.get("extrusion"):
+        depth = float(layer.get("extrusion_depth", 14.0))
+        ex_p = {"layer": name, "path": "geometryOptions/extrusionDepth", "value": depth}
+        cmds.append({"id": "prop.set", "params": ex_p})
+        for kind, key, prop_p in (
+            ("frontColor", "front_color", "contents/front/color"),
+            ("bevelColor", "bevel_color", "contents/bevel/color"),
+            ("sideColor", "side_color", "contents/side/color"),
+        ):
+            if kind == "frontColor" and preserve:
+                continue
+            if layer.get(key):
+                p_set = {"layer": name, "path": prop_p, "value": hex_to_rgba(str(layer[key]))}
+                cmds.append({"id": "layer.addShapeItem", "params": {"layer": name, "kind": kind}})
+                cmds.append({"id": "prop.set", "params": p_set})
+    return cmds
+
+
+def ensure_exact_png_size(output_png: Path, width: int, height: int) -> Path:
+    """Normalise fractional scale rounding so preview PNGs match requested dimensions."""
+
+    if output_png.is_file():
+        from PIL import Image
+
+        with Image.open(output_png) as im:
+            if im.size != (width, height):
+                im.resize((width, height), Image.Resampling.LANCZOS).save(output_png)
+    return output_png

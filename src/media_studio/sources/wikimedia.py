@@ -39,10 +39,18 @@ def plain(value: object) -> str:
     return text(html.unescape(TAGS.sub("", str(value or ""))))
 
 
-def search(query: str, kind: str, limit: int, fetch: Fetcher) -> list[Candidate]:
+def search(
+    query: str,
+    kind: str,
+    limit: int,
+    fetch: Fetcher,
+    *,
+    prefer_svg: bool = False,
+) -> list[Candidate]:
     """Search File: pages and map them onto candidates."""
 
-    search_term = f"{SEARCH_FILTER.get(kind, 'filetype:bitmap')} {query}".strip()
+    eff_kind = "svg" if (prefer_svg and kind == "image") else kind
+    search_term = f"{SEARCH_FILTER.get(eff_kind, 'filetype:bitmap')} {query}".strip()
     url = build_url(
         API,
         {
@@ -91,6 +99,15 @@ def search(query: str, kind: str, limit: int, fetch: Fetcher) -> list[Candidate]
                 height=as_int(info.get("height")),
                 duration=as_float(metadata.get("Duration", {}).get("value")),
                 extra={"mime": text(info.get("mime"))},
+            )
+        )
+    if prefer_svg:
+        candidates.sort(
+            key=lambda c: (
+                0
+                if (c.download_url or "").lower().endswith(".svg")
+                or "svg" in str((c.extra or {}).get("mime", "")).lower()
+                else 1
             )
         )
     return candidates

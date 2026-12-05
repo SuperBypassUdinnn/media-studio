@@ -27,12 +27,13 @@ voice track, and writes an `ffprobe`-measured QC report plus a contact sheet. A 
 
 | Area | Surface |
 | --- | --- |
-| Video and audio | MLT XML generation rendered by `melt`, FFmpeg encoding, loudness normalization, music ducking, ffprobe QC |
-| Footage triage | Local index and ranking first, batched contact sheets for the model, cached decisions |
-| 3D | Blender CLI plus a headless Blender MCP, `gltf-transform`, `trimesh`/`pymeshlab` conversion and repair, GPU render and QC |
-| Design | Brand tokens, SVG templates, Inkscape and ImageMagick export, legibility and overflow checks; the declarative `design svg build` builder, the two-stage tracer (`design svg trace`, engine auto prefers vtracer and falls back to potrace), the compare loop with diff metrics (`design svg compare`), and the logo derivative kit (`design logo`) |
-| Assets | Self-hosted 3D aggregator plus in-house clients for video, audio, music, images, icons, and fonts, with per-asset license sidecars |
-| Presets | Engine-native transitions, video and audio effects, 3D node groups, and title styles in a searchable registry |
+| Promo v2 & Motion | `EffectCraft 0.26.0+` (`advanced3D`, `continuous_world`, 3D SVG extrusion) + `FilmCraft 0.21.0+` (`.fcproj` single-pass BT.709 / `-14 LUFS`) + `SoundCraft 0.21.0+` (`.scraft` multitrack DAW) |
+| Legacy Video | Historical MLT XML (`melt`, Kdenlive `26.08.2` handoff) and Promo v1 isolated under `src/media_studio/legacy/` |
+| Footage triage | Local index and ranking first, batched contact sheets via `submodules/media-mcp`, cached decisions |
+| 3D | Blender `5.3.0` CLI (`stage_3d`, parametric device/glass rigs) + headless Blender MCP, `gltf-transform`, `trimesh`, `MaterialCraft`, `TextureCraft` |
+| Design & Vector | `FigCraft 0.19.0+` UI cards, `VectorCraft 0.25.2+` SVGs/portals, `PhotoCraft`, `DesignCraft`, Inkscape/ImageMagick (`svg_kit`), `LightCraft` |
+| Assets | Self-hosted 3D aggregator plus in-house clients for video, audio, music, images, icons, and fonts, with per-asset REUSE SPDX sidecars |
+| Presets & Schema | `schemas/promo-plan-v2.schema.json` (`ms promo plan --composer v2 --validate`), engine-native transitions, SFX profiles, LUTs |
 | Audio neural | DeepFilterNet denoise and demucs stem separation behind one wrapper CLI |
 
 ## Layout
@@ -59,7 +60,11 @@ uv venv && uv pip install -e . pytest        # once, inside the checkout
 .venv/bin/python -m media_studio.cli assets stage my-project --class 3d \
   --file ~/Downloads/tree.glb --license "CC0" --source-url https://example.org/tree
 .venv/bin/python -m media_studio.cli assets index my-project
-.venv/bin/python -m media_studio.cli video render my-project          # add --preview for a look
+.venv/bin/python -m media_studio.cli promo plan my-project --script promo.txt --composer v2 --validate
+.venv/bin/python -m media_studio.cli promo render my-project --auto --fps 60
+.venv/bin/python -m media_studio.cli promo qc my-project
+.venv/bin/python -m media_studio.cli promo critique my-project
+.venv/bin/python -m media_studio.cli video render my-project          # legacy MLT fallback (add --preview for a look)
 .venv/bin/python -m media_studio.cli video qc my-project --file out/video/master-16x9.mp4
 .venv/bin/python -m media_studio.cli video ingest ~/Projects/my-project/assets/video \
   --out ~/Projects/my-project/media --profile proxy    # DNxHR for free Linux Resolve
@@ -86,11 +91,7 @@ bash scripts/selftest.sh
 
 ## Requirements on this machine
 
-Blender 5.2.2 LTS, FFmpeg 7.0.2, melt 7.42.0 with Kdenlive 26.08.2, Inkscape 1.4.4,
-ImageMagick 7.1.2, Node 26, Python 3.14, and the existing torch virtualenvs under
-`~/.clone/Github/DeepFilterNet` and `~/.clone/Github/ultimatevocalremovergui`.
-Colour tracing prefers vtracer when it is installed (`uv pip install -e '.[vector]'`);
-potrace is the zero-dependency fallback.
+Blender 5.3.0, FilmCraft 0.21.0, EffectCraft 0.26.0, Storytold Craft Suite CLIs (`soundcraft-cli 0.21.0`, `figcraft-cli 0.19.0`, `vectorcraft-cli 0.25.2`, `photocraft-cli 0.23.1`, `designcraft-cli 0.22.0`, `materialcraft-cli 0.4.1`, `texturecraft-cli 0.6.1`, `anicraft-cli 0.3.0`, `lightcraft-cli 0.22.0`), FFmpeg, Inkscape, ImageMagick, Node, Python 3.12+/3.14 (`media-mcp`), legacy `melt 7.42.0` / Kdenlive `26.08.2`, and the torch virtualenvs under `~/.clone/Github/DeepFilterNet` and `~/.clone/Github/ultimatevocalremovergui`. Colour tracing prefers vtracer when it is installed (`uv pip install -e '.[vector]'`); potrace is the zero-dependency fallback.
 
 ## Non-goals
 

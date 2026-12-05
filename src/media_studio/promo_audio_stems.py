@@ -49,6 +49,7 @@ def render_bgm_stem(
     *,
     total_duration: float,
     target_lufs: float = -14.0,
+    target_lra: float = 11.0,
     sidechain_path: Path | None = None,
 ) -> Path:
     """Render the background-music bed to a normalised WAV stem.
@@ -65,6 +66,7 @@ def render_bgm_stem(
 
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
+    lra = max(3.0, float(target_lra))
 
     fade_dur = min(0.35, max(0.05, total_duration * 0.05))
     fade_start = max(0.0, total_duration - fade_dur)
@@ -79,15 +81,15 @@ def render_bgm_stem(
         inputs.extend(["-i", str(sidechain_path)])
         parts.append(
             "[bgm][1:a]sidechaincompress="
-            "threshold=0.05:ratio=4:attack=0.2:release=0.5:makeup=1[ducked]"
+            "threshold=0.08:ratio=2.5:attack=15:release=250:makeup=1[ducked]"
         )
         bed = "ducked"
     else:
         bed = "bgm"
 
     parts.append(
-        f"[{bed}]alimiter=limit=0.84[limited];"
-        f"[limited]loudnorm=I={target_lufs}:TP=-1.5:LRA=11:linear=true:"
+        f"[{bed}]alimiter=limit=0.84:level=disabled[limited];"
+        f"[limited]loudnorm=I={target_lufs}:TP=-1.5:LRA={lra:.1f}:linear=true:"
         "print_format=none[out]"
     )
 
@@ -122,6 +124,7 @@ def render_sfx_stem(
     *,
     total_duration: float,
     target_lufs: float = -14.0,
+    target_lra: float = 11.0,
     library_root: Path = LIBRARY_ROOT,
 ) -> Path | None:
     """Render the scheduled SFX cues into a single normalised WAV stem.
@@ -136,6 +139,7 @@ def render_sfx_stem(
 
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
+    lra = max(3.0, float(target_lra))
 
     resolved = [_resolve_cue_file(cue.path_or_id, library_root) for cue in cues]
     inputs: list[str] = []
@@ -165,8 +169,8 @@ def render_sfx_stem(
         "aecho=in_gain=0.85:out_gain=0.7:delays=30|50:decays=0.2|0.15[shaped]"
     )
     parts.append(
-        f"[shaped]alimiter=limit=0.84[limited];"
-        f"[limited]loudnorm=I={target_lufs}:TP=-1.5:LRA=11:linear=true:"
+        f"[shaped]alimiter=limit=0.84:level=disabled[limited];"
+        f"[limited]loudnorm=I={target_lufs}:TP=-1.5:LRA={lra:.1f}:linear=true:"
         "print_format=none[out]"
     )
 

@@ -14,7 +14,7 @@ import os
 import shutil
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 VALID_TYPES = ("video", "audio", "image", "font", "preset")
@@ -170,7 +170,7 @@ def register_asset(
         file_path=destination,
         sha256=digest,
         thumbnail_path=None,
-        added_at=datetime.utcnow().isoformat() + "Z",
+        added_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         used_in=[],
     )
 

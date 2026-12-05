@@ -1,8 +1,17 @@
-"""
-Audio utilities for media-studio.
+"""Audio utilities for media-studio.
 
-Loudness normalization, beat detection, sidechain ducking, and silence removal
-via FFmpeg / ffprobe and optional librosa.
+Purpose:
+    Provides EBU R128 loudness normalization, librosa beat/rhythm analysis,
+    sidechain ducking, voiceover cleanup, and silence trimming via FFmpeg.
+
+Data & Logic Flow:
+    Input audio file -> FFmpeg/librosa measurement & signal filters ->
+    normalized/ducked audio file or structured rhythm metadata dict.
+
+Key Components:
+    - ``measure_loudness`` / ``normalize_loudness``
+    - ``detect_beats`` / ``analyze_rhythm``
+    - ``sidechain_duck`` / ``clean_voiceover``
 """
 
 from __future__ import annotations
@@ -135,8 +144,9 @@ def detect_beats(
     try:
         import librosa  # type: ignore[import]
 
-        y, sr = librosa.load(str(audio_path), sr=None, mono=True)
-        tempo, beat_frames = librosa.beat.beat_track(y=y, sr=sr, bpm=None)
+        y, sr = librosa.load(str(audio_path), sr=22050, mono=True)
+        onset_env = librosa.onset.onset_strength(y=y, sr=sr)
+        tempo, beat_frames = librosa.beat.beat_track(onset_envelope=onset_env, sr=sr, bpm=None)
         beat_times = librosa.frames_to_time(beat_frames, sr=sr).tolist()
         bpm = float(tempo) if hasattr(tempo, "__float__") else float(tempo[0])
         return {"bpm": round(bpm, 2), "beats": [round(t, 4) for t in beat_times]}
@@ -170,15 +180,13 @@ def analyze_rhythm(
             f'librosa is not installed; install with: pip install -e ".[rhythm]" ({error})'
         ) from error
     try:
-        y, sr = librosa.load(str(audio_path), sr=None, mono=True)
-        tempo, beat_frames = librosa.beat.beat_track(y=y, sr=sr)
-        if len(beat_frames) == 0:
-            onset_env = librosa.onset.onset_strength(y=y, sr=sr, hop_length=512)
-            tempo, beat_frames = librosa.beat.beat_track(
-                onset_envelope=onset_env, sr=sr, hop_length=512
-            )
+        y, sr = librosa.load(str(audio_path), sr=22050, mono=True)
+        onset_env = librosa.onset.onset_strength(y=y, sr=sr)
+        tempo, beat_frames = librosa.beat.beat_track(onset_envelope=onset_env, sr=sr)
         beat_times = librosa.frames_to_time(beat_frames, sr=sr).tolist()
-        bpm = float(np.ravel(tempo)[0])
+        raw_tempo = np.ravel(tempo)
+        bpm_val = float(raw_tempo[0]) if len(raw_tempo) > 0 else 0.0
+        bpm = bpm_val if (math.isfinite(bpm_val) and bpm_val > 0.0) else 120.0
         beats = [round(float(t), 4) for t in beat_times]
 
         hop_length = int(window * sr)

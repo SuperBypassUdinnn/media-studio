@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from media_studio.craft_adapter import CraftAppAdapter, CraftError, CraftUnavailableError
+
 logger = logging.getLogger(__name__)
 
 # Binary resolution order: MS_FILMCRAFT_BIN override, PATH, then the pinned path
@@ -55,7 +57,10 @@ def resolve_binary(cli_path: str | Path | None = None) -> Path:
         if resolved is None and str(candidate).startswith("/"):
             resolved = str(candidate)
         if resolved and Path(resolved).is_file():
-            return Path(resolved)
+            try:
+                return CraftAppAdapter("filmcraft", cli_path=resolved).resolve_binary()
+            except CraftUnavailableError:
+                continue
 
     raise FilmCraftError(
         "filmcraft-cli is not on PATH. Please install FilmCraft:\n"
@@ -171,6 +176,9 @@ class FilmCraftRunner:
         self.cli_path = check_installation(cli_path)
         self.default_timeout = default_timeout
         self._commands_cache: list[dict[str, Any]] | None = None
+        self._adapter = CraftAppAdapter(
+            "filmcraft", cli_path=self.cli_path, default_timeout=default_timeout
+        )
         self.allowed_root: Path | None = None
         """When set, exec/run_batch refuse a project_path outside this root."""
 
@@ -204,9 +212,10 @@ class FilmCraftRunner:
             except (json.JSONDecodeError, OSError):
                 pass  # corrupt cache: refetch below
 
-        cmd = [str(self.cli_path), "commands", "--json"]
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=True)
-        catalog = json.loads(proc.stdout)
+        try:
+            catalog = self._adapter.list_commands(refresh=True)
+        except CraftError as exc:
+            raise FilmCraftError(str(exc)) from exc
         self._commands_cache = catalog
         try:
             CATALOG_CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -217,10 +226,10 @@ class FilmCraftRunner:
 
     def engine_version(self) -> str:
         """Report the engine version string (used for on-disk cache keys)."""
-        proc = subprocess.run(
-            [str(self.cli_path), "--version"], capture_output=True, text=True, check=False
-        )
-        line = (proc.stdout.strip() or proc.stderr.strip() or "unknown").splitlines()[0]
+        try:
+            line = self._adapter.version()
+        except CraftError:
+            line = "unknown"
         return re.sub(r"[^A-Za-z0-9._-]", "-", line)[:60] or "unknown"
 
     def describe_command(self, command_id: str) -> dict[str, Any]:

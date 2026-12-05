@@ -25,28 +25,24 @@ import json
 import logging
 import os
 import shutil
-import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from media_studio import (
     audio,
-    effectcraft,
-    effectcraft_3d,
-    effectcraft_svg,
-    html_motion,
     promo_audio,
     promo_audio_stems,
     promo_backdrop,
     promo_music_sfx,
     promo_storyboard,
-    stage_3d,
-    svg_acquire,
+    soundcraft,
     video,
 )
-from media_studio.library import LIBRARY_ROOT, search_assets
+from media_studio.craft_adapter import CraftAppAdapter
+from media_studio.library import LIBRARY_ROOT
 from media_studio.manifest import Project
 from media_studio.promo import (
     DEFAULT_DELIVERABLES,
@@ -56,7 +52,10 @@ from media_studio.promo import (
     PromoRenderResult,
     _aspect_for_deliverable,
     _pad_audio,
+    compute_beat_cache_key,
     export_otio_timeline,
+    get_cached_beat,
+    put_cached_beat,
 )
 from media_studio.promo_gen_policy import validate_video_gen_request
 from media_studio.promo_v2_filmcraft import (
@@ -64,337 +63,20 @@ from media_studio.promo_v2_filmcraft import (
     build_promo_v2_fcproj,
     export_promo_v2_fcproj,
 )
+from media_studio.promo_v2_helpers import (
+    _direct_sync_plan,
+    _gpu_render_workers,
+    _needs_bt709_reencode,
+    _persist_ecproj,
+    _render_beat_layers,
+    _resolve_bgm_track,
+)
 from media_studio.sfx import SfxCue
 from media_studio.tts import WordTiming, synthesize_speech
 
 logger = logging.getLogger(__name__)
 
 SCRATCH_ROOT = Path(tempfile.gettempdir()) / "media-studio" / "promo-v2"
-
-
-def _resolve_bgm_track(
-    project: Project,
-    scratch: Path,
-    *,
-    target_duration: float,
-    library_root: Path = LIBRARY_ROOT,
-    allow_auto_bed: bool = True,
-) -> Path:
-    """Resolve a background music file from project assets, media library, or auto-bed."""
-
-    for key in ("music", "bgm"):
-        rel = project.assets.get(key)
-        if rel and (project.root / rel).is_file():
-            return (project.root / rel).resolve()
-
-    try:
-        matches = search_assets(type="audio", tags=["bgm"], root=library_root)
-        if matches:
-            # Prefer real downloaded music over synthetic fallback beds
-            real_matches = [
-                m
-                for m in matches
-                if "real" in m.tags
-                or "online" in m.name
-                or not (
-                    m.name.startswith("bgm-0") and ("ambient-" in m.name or "tech-pulse-" in m.name)
-                )
-            ]
-            chosen = real_matches[0] if real_matches else matches[0]
-            return chosen.file_path.resolve()
-    except Exception as exc:
-        logger.warning("Library search for BGM failed: %s", exc)
-
-    if allow_auto_bed:
-        auto_bed = promo_audio.build_auto_music_bed(scratch, total_duration=target_duration)
-        if auto_bed and auto_bed.is_file():
-            return auto_bed.resolve()
-
-    raise PromoError("no background music resolved for promo v2; add music to assets or library")
-
-
-def _extract_hero_frame(video_or_anim: Path, output_png: Path) -> Path:
-    """Extract a representative RGBA frame from video or image."""
-
-    output_png.parent.mkdir(parents=True, exist_ok=True)
-    if video_or_anim.suffix.lower() == ".png":
-        shutil.copy(video_or_anim, output_png)
-        return output_png
-
-    cmd = [
-        "ffmpeg",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-y",
-        "-ss",
-        "0.5",
-        "-i",
-        str(video_or_anim),
-        "-vframes",
-        "1",
-        "-pix_fmt",
-        "rgba",
-        str(output_png),
-    ]
-    subprocess.run(cmd, check=False)
-    if not output_png.is_file():
-        cmd[6] = "0.0"
-        subprocess.run(cmd, check=False)
-    return output_png
-
-
-def _composite_overlays(
-    paths: list[Path],
-    output: Path,
-    *,
-    width: int,
-    height: int,
-    duration: float,
-    fps: int,
-) -> Path | None:
-    """Overlay several transparent clips into one ProRes 4444 clip (best effort)."""
-
-    existing = [p for p in paths if p.is_file()]
-    if not existing:
-        return None
-    if len(existing) == 1:
-        return existing[0]
-
-    inputs: list[str] = []
-    for p in existing:
-        inputs.extend(["-i", str(p)])
-
-    filter_parts = ["[0:v]format=yuva444p10le[base]"]
-    prev = "base"
-    for index in range(1, len(existing)):
-        out_label = f"v{index}"
-        filter_parts.append(f"[{prev}][{index}:v]overlay=0:0:format=auto[{out_label}]")
-        prev = out_label
-
-    output.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        "ffmpeg",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-y",
-        *inputs,
-        "-filter_complex",
-        ";".join(filter_parts),
-        "-map",
-        f"[{prev}]",
-        "-t",
-        f"{float(duration):.6f}",
-        "-r",
-        str(int(fps)),
-        "-c:v",
-        "prores_ks",
-        "-profile:v",
-        "4444",
-        "-pix_fmt",
-        "yuva444p10le",
-        str(output),
-    ]
-    completed = subprocess.run(cmd, capture_output=True, text=True)
-    if completed.returncode != 0 or not output.is_file():
-        logger.warning("Overlay composite failed, using first layer: %s", completed.stderr[-400:])
-        return existing[0]
-    return output
-
-
-def _render_beat_layers(
-    project: Project,
-    beat: Any,
-    scratch: Path,
-    *,
-    deliv_id: str,
-    beat_index: int,
-    out_w: int,
-    out_h: int,
-    fps: int,
-    accent_color: str,
-    primary_color: str,
-) -> tuple[Path | None, Path | None, list[str]]:
-    """Render V2 (3D card / Blender pass / SVG) and V3 (preset title / CTA / SVG) layers.
-
-    Returns ``(v2_path, v3_path, failures)`` where ``failures`` names every optional
-    layer that could not be produced, so the caller can surface silent drops instead
-    of masking them.
-    """
-
-    b_dur = float(getattr(beat, "duration", 3.0))
-    prefix = f"{deliv_id}-b{beat_index:02d}"
-    failures: list[str] = []
-
-    camera_move = getattr(beat, "camera_move", None) or "orbit_dolly"
-    raw_card_3d = getattr(beat, "card_3d", False)
-    card_3d = raw_card_3d if isinstance(raw_card_3d, dict) and raw_card_3d else None
-
-    v2_path: Path | None = None
-    v3_path: Path | None = None
-    has_v2_card_or_mesh = False
-
-    def render_card(still: Path, label: str) -> Path | None:
-        scene_mov = scratch / f"{prefix}-v2_{label}.mov"
-        return effectcraft_3d.render_3d_card_scene(
-            [still],
-            output=scene_mov,
-            title=getattr(beat, "text", "")[:40],
-            subtitle=getattr(beat, "kind", "").upper(),
-            width=out_w,
-            height=out_h,
-            duration=b_dur,
-            fps=float(fps),
-            camera_move=camera_move,
-            accent_color=accent_color,
-            card_3d=card_3d,
-            render_fps=float(fps),
-        )
-
-    # 1. V2 layer: Hybrid Blender 3D mesh pass or Playwright HTML UI card -> EffectCraft 3D
-    model_asset = getattr(beat, "model_asset", None)
-    should_blender = bool(model_asset) or effectcraft_3d.should_use_blender_stage(
-        beat.to_dict() if hasattr(beat, "to_dict") else {}
-    )
-
-    if should_blender:
-        model_path = None
-        if model_asset and model_asset in project.assets:
-            model_path = project.root / project.assets[model_asset]
-        elif isinstance(getattr(beat, "model_path", None), (str, Path)):
-            model_path = Path(beat.model_path)
-
-        spec = stage_3d.Stage3DSpec(
-            model_path=model_path,
-            primary_color=primary_color,
-            accent_color=accent_color,
-        )
-        blender_still = scratch / f"{prefix}-blender.png"
-        try:
-            stage_3d.render_3d_stage_still(spec, blender_still, width=out_w, height=out_h)
-            if blender_still.is_file():
-                v2_path = render_card(blender_still, "blendercard")
-                has_v2_card_or_mesh = True
-            else:
-                failures.append(f"beat {beat_index}: Blender still was not written")
-        except Exception as exc:
-            logger.warning("Blender stage 3D render failed for beat %d: %s", beat_index, exc)
-            failures.append(f"beat {beat_index}: Blender stage failed: {exc}")
-
-    elif getattr(beat, "template", None):
-        card_mov = scratch / f"{prefix}-card_motion.mov"
-        try:
-            html_motion.render_html_motion(
-                beat.template,
-                output=card_mov,
-                project=project,
-                width=out_w,
-                height=out_h,
-                fps=fps,
-                duration=b_dur,
-                transparent=True,
-            )
-            hero_png = scratch / f"{prefix}-card_hero.png"
-            _extract_hero_frame(card_mov, hero_png)
-            if hero_png.is_file():
-                v2_path = render_card(hero_png, "card3d")
-                has_v2_card_or_mesh = True
-            else:
-                failures.append(f"beat {beat_index}: HTML card hero frame was not written")
-        except Exception as exc:
-            logger.warning("UI card 3D render failed for beat %d: %s", beat_index, exc)
-            failures.append(f"beat {beat_index}: UI card render failed: {exc}")
-
-    # 2. SVG acquisition & vector assembly rendering (all declared queries)
-    svg_queries = list(getattr(beat, "svg_queries", ()) or ())
-    svg_target = "v3" if has_v2_card_or_mesh else "v2"
-    svg_movs: list[Path] = []
-    for svg_index, query in enumerate(svg_queries):
-        try:
-            svg_res = svg_acquire.acquire_svg_asset(
-                query, scratch / f"{prefix}-svg{svg_index}", allow_gen_fallback=False
-            )
-            if svg_res and svg_res.path.suffix.lower() == ".svg":
-                svg_markup = svg_res.path.read_text(encoding="utf-8")
-                if len(svg_queries) == 1:
-                    svg_out = scratch / f"{prefix}-{svg_target}_svg.mov"
-                else:
-                    svg_out = scratch / f"{prefix}-svg{svg_index}_layer.mov"
-                svg_movs.append(
-                    effectcraft_svg.render_svg_assembly_comp(
-                        svg_markup,
-                        output=svg_out,
-                        duration=b_dur,
-                        width=out_w,
-                        height=out_h,
-                        fps=float(fps),
-                        front_color=accent_color,
-                        render_fps=float(fps),
-                    )
-                )
-            elif svg_res:
-                failures.append(
-                    f"beat {beat_index}: SVG query {query!r} resolved non-vector "
-                    f"{svg_res.path.name}"
-                )
-        except Exception as exc:
-            logger.warning(
-                "SVG acquire/render failed for beat %d query %r: %s", beat_index, query, exc
-            )
-            failures.append(f"beat {beat_index}: SVG {query!r} failed: {exc}")
-
-    svg_mov: Path | None = None
-    if len(svg_movs) == 1:
-        svg_mov = svg_movs[0]
-    elif svg_movs:
-        svg_mov = _composite_overlays(
-            svg_movs,
-            scratch / f"{prefix}-{svg_target}_svg.mov",
-            width=out_w,
-            height=out_h,
-            duration=b_dur,
-            fps=fps,
-        )
-
-    if not has_v2_card_or_mesh and svg_mov:
-        v2_path = svg_mov
-    elif has_v2_card_or_mesh and svg_mov:
-        v3_path = svg_mov
-
-    # 3. V3 layer: EffectCraft promo preset for title / CTA (never overwrites SVG V3)
-    preset = getattr(beat, "preset", None)
-    if preset:
-        preset_out = scratch / f"{prefix}-v3_preset.mov"
-        try:
-            m_res = effectcraft.render_promo_preset(
-                preset,
-                output=preset_out,
-                text=getattr(beat, "text", "")[:56],
-                subtext=getattr(beat, "kind", "").upper(),
-                project=project,
-                width=out_w,
-                height=out_h,
-                fps=fps,
-                duration=b_dur,
-            )
-            preset_path = m_res.output
-            if v3_path is None:
-                v3_path = preset_path
-            elif preset_path.is_file():
-                v3_path = _composite_overlays(
-                    [v3_path, preset_path],
-                    scratch / f"{prefix}-v3_combined.mov",
-                    width=out_w,
-                    height=out_h,
-                    duration=b_dur,
-                    fps=fps,
-                )
-        except Exception as exc:
-            logger.warning("EffectCraft preset render failed for beat %d: %s", beat_index, exc)
-            failures.append(f"beat {beat_index}: preset {preset!r} failed: {exc}")
-
-    return v2_path, v3_path, failures
 
 
 def render_promo_v2(
@@ -489,6 +171,7 @@ def render_promo_v2(
         vo_audio: Path | None = None
         sfx_audio: Path | None = None
 
+        sfx_profile = str(getattr(effective_plan, "sfx_profile", "minimal-saas") or "minimal-saas")
         if plan.audio_mode == "bgm-only":
             bgm_path = _resolve_bgm_track(
                 project,
@@ -498,15 +181,29 @@ def render_promo_v2(
                 allow_auto_bed=auto_music,
             )
             auto_music_used = bgm_path.parent == scratch.resolve()
-            sync_plan = promo_music_sfx.snap_beats_to_music(effective_plan.beats, bgm_path, fps=fps)
-            effective_plan = replace(
-                effective_plan,
-                beats=sync_plan.effective_beats,
-                total_duration=sync_plan.total_duration,
-            )
+            if getattr(effective_plan, "snap_to_music", True):
+                sync_plan = promo_music_sfx.snap_beats_to_music(
+                    effective_plan.beats, bgm_path, fps=fps
+                )
+                effective_plan = replace(
+                    effective_plan,
+                    beats=sync_plan.effective_beats,
+                    total_duration=sync_plan.total_duration,
+                )
+            else:
+                grid_bpm = (
+                    (effective_plan.beat_grid or {}).get("bpm")
+                    if effective_plan.beat_grid
+                    else None
+                )
+                sync_plan = _direct_sync_plan(effective_plan.beats, bpm=float(grid_bpm or 120.0))
+                effective_plan = replace(effective_plan, total_duration=sync_plan.total_duration)
             bpm = sync_plan.bpm
-            sfx_cues = promo_music_sfx.build_luxury_sfx_cues(
-                sync_plan, effective_plan.beats, library_root=library_root
+            sfx_cues = promo_music_sfx.build_sfx_cues(
+                sync_plan,
+                effective_plan.beats,
+                profile=sfx_profile,
+                library_root=library_root,
             )
             mastered_audio = promo_audio_stems.render_bgm_stem(
                 bgm_path,
@@ -574,21 +271,12 @@ def render_promo_v2(
             )
             # VO drives beat timing, so derive the SFX grid from the final beat
             # durations instead of re-snapping to the music (which would desync VO).
-            beat_starts: list[float] = []
-            cursor_sfx = 0.0
-            for beat in effective_plan.beats:
-                beat_starts.append(round(cursor_sfx, 4))
-                cursor_sfx += float(beat.duration)
-            vo_sync_plan = promo_music_sfx.BeatSyncPlan(
-                bpm=120.0,
-                beats=tuple(beat_starts),
-                downbeats=tuple(beat_starts),
-                beat_starts=tuple(beat_starts),
-                effective_beats=effective_plan.beats,
-                total_duration=effective_plan.total_duration,
-            )
-            sfx_cues = promo_music_sfx.build_luxury_sfx_cues(
-                vo_sync_plan, effective_plan.beats, library_root=library_root
+            vo_sync_plan = _direct_sync_plan(effective_plan.beats, bpm=120.0)
+            sfx_cues = promo_music_sfx.build_sfx_cues(
+                vo_sync_plan,
+                effective_plan.beats,
+                profile=sfx_profile,
+                library_root=library_root,
             )
             sfx_audio = promo_audio_stems.render_sfx_stem(
                 sfx_cues,
@@ -597,6 +285,28 @@ def render_promo_v2(
                 target_lufs=-20.0,
                 library_root=library_root,
             )
+
+        scraft_path: Path | None = None
+        sc_adapter = CraftAppAdapter("soundcraft")
+        if sc_adapter.is_available():
+            candidate_scraft = project.root / "out" / "promo" / f"{project.slug}.scraft"
+            try:
+                sc_spec = soundcraft.SoundCraftMixSpec(
+                    session_name=project.slug,
+                    bgm_path=bgm_path,
+                    sfx_cues=tuple(sfx_cues),
+                    vo_path=vo_audio,
+                    bpm=bpm,
+                    total_duration=effective_plan.total_duration,
+                    library_root=library_root,
+                )
+                soundcraft.build_and_bounce_mix(
+                    sc_spec, session_path=candidate_scraft, adapter=sc_adapter
+                )
+                if candidate_scraft.is_file():
+                    scraft_path = candidate_scraft
+            except Exception as exc:
+                logger.warning("SoundCraft session persistence skipped: %s", exc)
 
         # Brand palette and styling tokens
         primary_col = project.brand.palette.get("primary", "#080B11")
@@ -609,29 +319,93 @@ def render_promo_v2(
         qc_results: dict[str, Any] = {}
 
         # 2. Per-deliverable loop: render visual components & compile FilmCraft project
+        from media_studio import effectcraft_scene_world
+
         fallback_beats: set[int] = set()
+        beat_groups = effectcraft_scene_world.group_contiguous_world_beats(
+            effective_plan.beats,
+            continuous_world=bool(getattr(effective_plan, "continuous_world", False)),
+        )
         for deliv_id, final_mp4 in target_paths.items():
             aspect = _aspect_for_deliverable(project, deliv_id)
             out_w, out_h = OUTPUT_SIZE[aspect]
-            beat_media_list: list[PromoBeatMedia] = []
+            cache_dir = project.root / "out" / "promo" / "cache"
+            ecproj_dir = project.root / "out" / "promo" / "ecproj"
 
-            for idx, beat in enumerate(effective_plan.beats):
+            def _render_group(
+                group: list[tuple[int, Any]],
+                *,
+                deliv_id: str = deliv_id,
+                aspect: str = aspect,
+                out_w: int = out_w,
+                out_h: int = out_h,
+                cache_dir: Path = cache_dir,
+                ecproj_dir: Path = ecproj_dir,
+            ) -> tuple[PromoBeatMedia, set[int], list[str]]:
+                local_fallbacks: set[int] = set()
+                local_notes: list[str] = []
+                if len(group) > 1:
+                    g_start, g_end = group[0][0], group[-1][0]
+                    world_path = media_dir / f"{deliv_id}-world-{g_start:02d}-{g_end:02d}.mp4"
+                    specs = [
+                        (
+                            dict(getattr(b, "scene", None) or {}),
+                            float(b.duration),
+                            str(getattr(b, "transition", "portal_wipe") or "portal_wipe"),
+                        )
+                        for _, b in group
+                    ]
+                    effectcraft_scene_world.render_continuous_world(
+                        specs,
+                        world_path,
+                        width=out_w,
+                        height=out_h,
+                        fps=float(fps),
+                        transparent=False,
+                        base_dir=project.root,
+                    )
+                    _persist_ecproj(
+                        world_path, ecproj_dir, f"{deliv_id}-world-{g_start:02d}-{g_end:02d}"
+                    )
+                    trans = getattr(group[0][1], "transition", "cross_dissolve") or "cross_dissolve"
+                    return (
+                        PromoBeatMedia(
+                            index=g_start,
+                            duration=sum(float(b.duration) for _, b in group),
+                            backdrop_path=world_path,
+                            overlay_path=None,
+                            title_path=None,
+                            transition=trans,
+                        ),
+                        local_fallbacks,
+                        local_notes,
+                    )
+
+                idx, beat = group[0]
                 b_dur = float(beat.duration)
                 custom_scene = getattr(beat, "scene", None)
                 if isinstance(custom_scene, dict) and custom_scene:
                     from media_studio import effectcraft_scene
 
                     backdrop_path = media_dir / f"{deliv_id}-b{idx:02d}-scene.mp4"
-                    effectcraft_scene.render_custom_scene(
-                        custom_scene,
-                        backdrop_path,
-                        width=out_w,
-                        height=out_h,
-                        duration=b_dur,
-                        fps=float(fps),
-                        transparent=False,
-                        base_dir=project.root,
-                    )
+                    c_key = compute_beat_cache_key(project, beat, idx, aspect=aspect, fps=fps)
+                    force_beat = beats is not None and idx in set(beats)
+                    cached_clip = None if force_beat else get_cached_beat(cache_dir, c_key)
+                    if cached_clip is not None:
+                        shutil.copyfile(cached_clip, backdrop_path)
+                    else:
+                        effectcraft_scene.render_custom_scene(
+                            custom_scene,
+                            backdrop_path,
+                            width=out_w,
+                            height=out_h,
+                            duration=b_dur,
+                            fps=float(fps),
+                            transparent=False,
+                            base_dir=project.root,
+                        )
+                        put_cached_beat(cache_dir, c_key, backdrop_path)
+                        _persist_ecproj(backdrop_path, ecproj_dir, f"{deliv_id}-b{idx:02d}-scene")
                     overlay_path, title_path = None, None
                 else:
                     backdrop_path = media_dir / f"{deliv_id}-b{idx:02d}-backdrop.mp4"
@@ -649,7 +423,6 @@ def render_promo_v2(
                         logo_data_uri=logo_uri,
                         brand_title=project.title,
                     )
-
                     overlay_path, title_path, layer_failures = _render_beat_layers(
                         project,
                         beat,
@@ -662,12 +435,14 @@ def render_promo_v2(
                         accent_color=accent_col,
                         primary_color=primary_col,
                     )
+                    _persist_ecproj(overlay_path, ecproj_dir, f"{deliv_id}-b{idx:02d}-v2")
+                    _persist_ecproj(title_path, ecproj_dir, f"{deliv_id}-b{idx:02d}-v3")
                     if layer_failures:
-                        fallback_beats.add(idx)
-                        notes.extend(layer_failures)
+                        local_fallbacks.add(idx)
+                        local_notes.extend(layer_failures)
 
                 trans = getattr(beat, "transition", "cross_dissolve") or "cross_dissolve"
-                beat_media_list.append(
+                return (
                     PromoBeatMedia(
                         index=idx,
                         duration=b_dur,
@@ -675,8 +450,23 @@ def render_promo_v2(
                         overlay_path=overlay_path,
                         title_path=title_path,
                         transition=trans,
-                    )
+                    ),
+                    local_fallbacks,
+                    local_notes,
                 )
+
+            workers = _gpu_render_workers(len(beat_groups))
+            if workers > 1 and len(beat_groups) > 1:
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    group_results = list(pool.map(_render_group, beat_groups))
+            else:
+                group_results = [_render_group(g) for g in beat_groups]
+
+            beat_media_list: list[PromoBeatMedia] = []
+            for bm, fbs, nts in group_results:
+                beat_media_list.append(bm)
+                fallback_beats.update(fbs)
+                notes.extend(nts)
 
             # Assemble native FilmCraft .fcproj project with discrete audio tracks.
             fcproj_path = project.root / "out" / "promo" / f"{deliv_id}.fcproj"
@@ -692,18 +482,22 @@ def render_promo_v2(
                 sfx_path=sfx_audio,
             )
 
-            # Headless FilmCraft export
+            # Headless FilmCraft export (single-pass BT.709 when already compliant)
             intermediate_mp4 = scratch / f"{deliv_id}-fc-export.mp4"
             export_promo_v2_fcproj(
                 fcproj_path,
                 intermediate_mp4,
                 target_lufs=project.loudness_lufs,
+                fps=float(fps),
             )
 
-            # Conform color and loudness to BT.709
-            video.encode_with_loudness(
-                intermediate_mp4, final_mp4, target_lufs=project.loudness_lufs, fps=fps
-            )
+            if _needs_bt709_reencode(intermediate_mp4):
+                video.encode_with_loudness(
+                    intermediate_mp4, final_mp4, target_lufs=project.loudness_lufs, fps=fps
+                )
+            else:
+                final_mp4.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(intermediate_mp4, final_mp4)
             rendered_paths[deliv_id] = final_mp4
             qc_results[deliv_id] = video.qc_report(
                 final_mp4,
@@ -751,8 +545,24 @@ def render_promo_v2(
                     "beat_grid": plan.beat_grid,
                     "audio_mode": plan.audio_mode,
                     "composer": "v2",
+                    "engine_version": (
+                        CraftAppAdapter("filmcraft").version()
+                        if CraftAppAdapter("filmcraft").is_available()
+                        else "unknown"
+                    ),
+                    "render_path": next(
+                        (
+                            str(r.get("render_path"))
+                            for r in qc_results.values()
+                            if isinstance(r, dict) and r.get("render_path")
+                        ),
+                        "unknown",
+                    ),
                     "bpm": round(bpm, 2),
+                    "sfx_profile": sfx_profile,
+                    "snap_to_music": bool(getattr(effective_plan, "snap_to_music", True)),
                     "sfx_count": len(sfx_cues),
+                    "scraft_path": str(scraft_path) if scraft_path is not None else None,
                 },
                 indent=2,
             )

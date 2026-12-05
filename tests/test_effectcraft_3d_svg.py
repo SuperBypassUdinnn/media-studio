@@ -171,6 +171,74 @@ def test_paste_svg_assembly_commands_extrusion_and_spring_keys():
     assert len(pos_keys) >= 8
 
 
+def test_paste_svg_assembly_commands_preserve_shape_colors_skips_front_color():
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+        '<rect x="10" y="10" width="40" height="40" fill="#6366F1"/>'
+        '<circle cx="70" cy="70" r="20" fill="none" stroke="#EC4899" stroke-width="3"/>'
+        "</svg>"
+    )
+    cmds = effectcraft_svg.paste_svg_assembly_commands(
+        svg_markup=svg,
+        name="multi_icon",
+        position=[960.0, 540.0, 0.0],
+        duration=2.0,
+        stagger_delay=0.1,
+        three_d=True,
+        extrusion=True,
+        front_color="#8B5CF6",
+        bevel_color="#A78BFA",
+        side_color="#6D28D9",
+        preserve_shape_colors=True,
+    )
+    prop_sets = [c["params"] for c in cmds if c["id"] == "prop.set"]
+    paths = {p["path"]: p["value"] for p in prop_sets}
+    assert paths["geometryOptions/extrusionDepth"] == 12.0
+    assert "contents/front/color" not in paths
+    assert "contents/bevel/color" in paths
+    assert "contents/side/color" in paths
+
+    shape_items = [c["params"]["kind"] for c in cmds if c["id"] == "layer.addShapeItem"]
+    assert "frontColor" not in shape_items
+    assert "bevelColor" in shape_items
+    assert "sideColor" in shape_items
+
+
+@pytest.mark.skipif(EFFECTCRAFT is None, reason="effectcraft-cli not installed")
+def test_live_render_svg_assembly_comp_preserves_multi_shape_colors(tmp_path: Path):
+    """Live test: extrusion=True + preserve_shape_colors=True retains multi-shape fills."""
+    import numpy as np
+    from PIL import Image
+
+    svg_markup = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300" viewBox="0 0 300 300">'
+        '<rect x="20" y="20" width="110" height="110" fill="#6366F1" stroke="none"/>'
+        '<circle cx="210" cy="210" r="55" fill="#EC4899" stroke="none"/>'
+        "</svg>"
+    )
+    out_mov = tmp_path / "multi_extrude.mov"
+    rendered = effectcraft_svg.render_svg_assembly_comp(
+        svg_markup,
+        out_mov,
+        duration=0.4,
+        stagger_delay=0.05,
+        extrusion=True,
+        front_color="#FFFFFF",
+        bevel_color="#A78BFA",
+        side_color="#4C1D95",
+        preserve_shape_colors=True,
+        render_fps=15.0,
+    )
+    assert rendered == out_mov
+    assert out_mov.exists() and out_mov.stat().st_size > 0
+    ecproj = out_mov.with_suffix(".ecproj")
+    frame_png = tmp_path / "check_frame.png"
+    EffectCraftRunner().render_frame(ecproj, frame_png, seconds=0.35)
+    arr = np.array(Image.open(frame_png).convert("RGBA"))
+    assert int(((arr[..., 0] < 140) & (arr[..., 2] > 180)).sum()) > 100
+    assert int(((arr[..., 0] > 180) & (arr[..., 1] < 120)).sum()) > 100
+
+
 def test_apply_solid_key_commands_emits_linearcolor_and_spill():
     cmds = effectcraft_3d.apply_solid_key_commands(
         Path("/tmp/clip.mov"), background="#00FF00", spill_suppression=0.6
@@ -373,3 +441,62 @@ def test_live_apply_solid_key_commands(tmp_path: Path):
     runner.render_frame(ecproj, out_frame, seconds=0.1)
     assert out_frame.exists()
     assert out_frame.stat().st_size > 0
+
+
+def test_render_fps_defaults_to_fps_and_svg_trim_clamped_within_duration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from media_studio import effectcraft_3d, effectcraft_svg
+    from media_studio.effectcraft import CompRenderResult
+
+    seen_fps: list[float] = []
+
+    class _FakeRunner:
+        def run_commands(self, *_a, **_kw):
+            return []
+
+        def render_comp(self, _proj, out, *, fps=30.0, **_kw):
+            seen_fps.append(float(fps))
+            Path(out).parent.mkdir(parents=True, exist_ok=True)
+            Path(out).write_bytes(b"fake-mov")
+            return CompRenderResult(
+                output=Path(out),
+                render_path="cpu",
+                gpu_requested=False,
+                render_seconds=0.1,
+                duration_seconds=2.0,
+                alpha_coverage=1.0,
+                report_path=Path(out).with_suffix(".json"),
+            )
+
+    monkeypatch.setattr(effectcraft_3d, "EffectCraftRunner", lambda: _FakeRunner())
+    monkeypatch.setattr(effectcraft_svg, "EffectCraftRunner", lambda: _FakeRunner())
+
+    card = tmp_path / "c.png"
+    card.write_bytes(b"png")
+    effectcraft_3d.render_3d_card_scene(
+        [card], tmp_path / "card.mov", title="T", subtitle="S", fps=60.0
+    )
+    effectcraft_svg.render_svg_assembly_comp(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M2 2 L22 22"/></svg>',
+        tmp_path / "svg.mov",
+        duration=2.0,
+        stagger_delay=0.4,
+        fps=60.0,
+    )
+    assert seen_fps == [60.0, 60.0]
+
+    cmds = effectcraft_svg.paste_svg_assembly_commands(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M2 2 L22 22"/></svg>',
+        name="svg_test",
+        position=[960.0, 540.0, 0.0],
+        duration=2.0,
+        stagger_delay=0.4,
+    )
+    trim_keys = [
+        c["params"]["time"]
+        for c in cmds
+        if c["id"] == "prop.addKey" and c["params"].get("path") == "contents/trim/end"
+    ]
+    assert trim_keys
+    assert all(0.0 <= t <= 2.0 for t in trim_keys), trim_keys

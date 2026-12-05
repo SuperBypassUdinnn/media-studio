@@ -88,9 +88,8 @@ def register_library_parser(subparsers: argparse._SubParsersAction) -> None:
         "--category",
         action="append",
         default=[],
-        choices=["svg", "bgm", "sfx", "lut"],
         metavar="CATEGORY",
-        help="only bootstrap this category (repeatable)",
+        help="only bootstrap these categories (repeatable or comma-separated: svg,bgm,sfx,lut)",
     )
     library_bootstrap.set_defaults(func=cmd_library_bootstrap)
 
@@ -201,8 +200,24 @@ def cmd_library_forget(args: argparse.Namespace) -> int:
 def cmd_library_bootstrap(args: argparse.Namespace) -> int:
     """Populate the library across SVG, BGM, SFX, and LUT categories."""
 
+    valid_cats = {"svg", "bgm", "sfx", "lut"}
+    parsed_cats: list[str] = []
+    for raw_item in args.category or ():
+        for part in str(raw_item).split(","):
+            cat = part.strip().lower()
+            if not cat:
+                continue
+            if cat not in valid_cats:
+                print(
+                    f"error: invalid category {cat!r}; choose from {', '.join(sorted(valid_cats))}",
+                    file=sys.stderr,
+                )
+                return EXIT_FAILURE
+            if cat not in parsed_cats:
+                parsed_cats.append(cat)
+
     try:
-        categories = tuple(args.category) if args.category else ("svg", "bgm", "sfx", "lut")
+        categories = tuple(parsed_cats) if parsed_cats else ("svg", "bgm", "sfx", "lut")
         report = bootstrap_library(offline=args.offline, include_categories=categories)
     except Exception as error:  # pragma: no cover - CLI surface should not crash
         print(f"error: {error}", file=sys.stderr)

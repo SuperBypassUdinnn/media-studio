@@ -1,4 +1,20 @@
-"""3D Product Stage, PBR Shader Binding, and Chiaroscuro Camera Engine (Blender 5.3)."""
+"""3D Product Stage, PBR Shader Binding, and Chiaroscuro Camera Engine (Blender 5.3).
+
+Purpose:
+    Generates and executes Blender 5.3 Python stage scripts for 3D product
+    stills and turntables with Chiaroscuro lighting, macro DOF, and optional
+    3D typography.
+
+Data & Logic Flow:
+    ``Stage3DSpec`` -> ``build_blender_stage_script`` (delegating device/glass
+    and flacon geometry to ``stage_3d_devices``) -> ``render_3d_stage_still``
+    or ``render_3d_stage_turntable`` via ``blender``.
+
+Key Components:
+    - ``Stage3DSpec``: Immutable 3D stage, camera, and shader configuration.
+    - ``build_blender_stage_script``: Emits the full Blender Python script.
+    - ``render_3d_stage_still`` / ``render_3d_stage_turntable``: Renders outputs.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +25,11 @@ from pathlib import Path
 from typing import Any
 
 from media_studio import blender
+from media_studio.stage_3d_devices import (
+    DEVICE_RIG_PRESETS,
+    build_device_rig_snippet,
+    build_flacon_rig_snippet,
+)
 
 
 @dataclass(frozen=True)
@@ -30,12 +51,19 @@ class Stage3DSpec:
     motion_blur: bool = True
     typography_3d: dict[str, Any] | None = None
     product_rotation_deg: float = 0.0
+    screen_texture_path: Path | None = None
 
 
 def build_blender_stage_script(spec: Stage3DSpec, *, frames: int | None = None) -> str:
     """Generate an authoritative Blender 5.3 Python script configuring the 3D stage."""
     primary_hex = spec.primary_color.lstrip("#")
     accent_hex = spec.accent_color.lstrip("#")
+
+    product_geometry_snippet = (
+        build_device_rig_snippet(spec.preset_geometry, spec.screen_texture_path)
+        if spec.model_path is None and spec.preset_geometry in DEVICE_RIG_PRESETS
+        else build_flacon_rig_snippet()
+    )
 
     typo_snippet = ""
     tx_pos, ty_pos, tz_pos = 0.0, -0.15, 1.82
@@ -272,93 +300,8 @@ for h_x in (-4.8, -3.4, -2.0, 2.0, 3.4, 4.8):
     bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3, radius=0.18, location=(h_x, 8.0, 0.35))
     bpy.context.active_object.data.materials.append(bokeh_mat)
 
-# 4. Product Assembly Root (Synchronizes 3D rotation of bottle + plaque + 3D text!)
-root_obj = bpy.data.objects.new("ProductRoot", None)
-scene.collection.objects.link(root_obj)
-root_obj.location = (0, 0, 0)
-
-# Flacon Body: Dimensions (Width=0.55, Depth=0.30, Height=0.75) centered at z=0.575
-bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0, 0, 0.575))
-bottle = bpy.context.active_object
-bottle.name = "HeroBottle"
-bottle.scale = (0.55, 0.30, 0.75)
-bottle.data.materials.append(obs_mat)
-bpy.ops.object.shade_smooth()
-bev = bottle.modifiers.new("Bevel", type='BEVEL')
-bev.width = 0.035
-bev.segments = 5
-bottle.parent = root_obj
-
-# Gold Neck Collar
-bpy.ops.mesh.primitive_cylinder_add(vertices=64, radius=0.14, depth=0.15, location=(0, 0, 1.025))
-collar = bpy.context.active_object
-collar.name = "GoldCollar"
-collar.data.materials.append(gold_mat)
-bpy.ops.object.shade_smooth()
-c_bev = collar.modifiers.new("Bevel", type='BEVEL')
-c_bev.width = 0.015
-c_bev.segments = 3
-collar.parent = root_obj
-
-# Obsidian Magnetic Cap
-bpy.ops.mesh.primitive_cylinder_add(vertices=64, radius=0.18, depth=0.35, location=(0, 0, 1.275))
-cap = bpy.context.active_object
-cap.name = "CapOnyx"
-cap.data.materials.append(obs_mat)
-bpy.ops.object.shade_smooth()
-cap_bev = cap.modifiers.new("Bevel", type='BEVEL')
-cap_bev.width = 0.02
-cap_bev.segments = 4
-cap.parent = root_obj
-
-# Gold Ring on Cap Base
-bpy.ops.mesh.primitive_cylinder_add(vertices=64, radius=0.184, depth=0.03, location=(0, 0, 1.115))
-cap_ring = bpy.context.active_object
-cap_ring.data.materials.append(gold_mat)
-cap_ring.parent = root_obj
-
-# Gold Cartouche Plaque on Front (Flush on front face at y = -0.152)
-bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0, -0.152, 0.575))
-plaque = bpy.context.active_object
-plaque.name = "GoldPlaque"
-plaque.scale = (0.34, 0.005, 0.46)
-plaque.data.materials.append(gold_mat)
-p_bev = plaque.modifiers.new("Bevel", type='BEVEL')
-p_bev.width = 0.01
-p_bev.segments = 3
-plaque.parent = root_obj
-
-# Embossed Text on Plaque
-font_main = Path("/usr/share/fonts/noto/NotoSerif-Bold.ttf")
-font_sub = Path("/usr/share/fonts/liberation/LiberationSerif-Regular.ttf")
-
-bpy.ops.object.text_add(location=(0, -0.156, 0.61))
-pq_txt = bpy.context.active_object
-pq_txt.data.body = "AURA NOIR"
-pq_txt.data.extrude = 0.008
-pq_txt.data.align_x = 'CENTER'
-pq_txt.data.align_y = 'CENTER'
-pq_txt.data.space_character = 1.35
-if font_main.is_file():
-    pq_txt.data.font = bpy.data.fonts.load(str(font_main))
-pq_txt.rotation_euler = (math.radians(90.0), 0.0, 0.0)
-pq_txt.scale = (0.045, 0.045, 0.045)
-pq_txt.data.materials.append(engraved_mat)
-pq_txt.parent = root_obj
-
-bpy.ops.object.text_add(location=(0, -0.156, 0.51))
-pq_sub = bpy.context.active_object
-pq_sub.data.body = "EXTRAIT DE PARFUM"
-pq_sub.data.extrude = 0.005
-pq_sub.data.align_x = 'CENTER'
-pq_sub.data.align_y = 'CENTER'
-pq_sub.data.space_character = 1.45
-if font_sub.is_file():
-    pq_sub.data.font = bpy.data.fonts.load(str(font_sub))
-pq_sub.rotation_euler = (math.radians(90.0), 0.0, 0.0)
-pq_sub.scale = (0.022, 0.022, 0.022)
-pq_sub.data.materials.append(engraved_mat)
-pq_sub.parent = root_obj
+# 4. Product Assembly Root (Synchronizes 3D rotation of product, plaque, and 3D text)
+{product_geometry_snippet}
 
 {typo_snippet}
 
@@ -445,7 +388,7 @@ plaque_spot_obj = bpy.data.objects.new("PlaqueSpot", plaque_spot)
 plaque_spot_obj.location = (0.5, -2.4, 1.1)
 scene.collection.objects.link(plaque_spot_obj)
 plaque_spot_track = plaque_spot_obj.constraints.new(type='TRACK_TO')
-plaque_spot_track.target = bottle
+plaque_spot_track.target = hero_obj
 plaque_spot_track.track_axis = 'TRACK_NEGATIVE_Z'
 plaque_spot_track.up_axis = 'UP_Y'
 
@@ -490,7 +433,7 @@ for r_name, r_x, r_en in (("RimL", -1.4, 1400.0), ("RimR", 1.4, 1600.0)):
     rim_obj.location = (r_x, 2.0, 2.0)
     scene.collection.objects.link(rim_obj)
     rim_tr = rim_obj.constraints.new(type='TRACK_TO')
-    rim_tr.target = bottle
+    rim_tr.target = hero_obj
     rim_tr.track_axis = 'TRACK_NEGATIVE_Z'
     rim_tr.up_axis = 'UP_Y'
 """

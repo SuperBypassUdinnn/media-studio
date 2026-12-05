@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import ast
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
 from PIL import Image
 
 from media_studio.stage_3d import Stage3DSpec, build_blender_stage_script
@@ -77,3 +81,70 @@ def test_composite_z_depth_sandwich_occludes_text_behind_subject_matte(tmp_path:
     # Center pixel occluded by matte (20, 30, 50); outer shows gold (245, 158, 11)
     assert out_img.getpixel((160, 90))[:3] == (20, 30, 50)
     assert out_img.getpixel((40, 40))[:3] == (245, 158, 11)
+
+
+def test_build_blender_stage_script_device_rigs_and_refractive_glass(tmp_path: Path) -> None:
+    screen_png = tmp_path / "ui_screen.png"
+    Image.new("RGBA", (1080, 1920), (15, 23, 42, 255)).save(screen_png)
+
+    for preset in ("curved-phone-ui", "glass-laptop-slab"):
+        spec = Stage3DSpec(
+            model_path=None,
+            preset_geometry=preset,
+            dof_fstop=1.8,
+            screen_texture_path=screen_png,
+        )
+        script = build_blender_stage_script(spec)
+        ast.parse(script)
+        assert str(screen_png) in script
+        assert "ShaderNodeTexCoord" in script
+        assert "ShaderNodeTexImage" in script
+        assert "1.48" in script
+        assert "aperture_fstop = 1.8" in script
+        assert "hero_obj" in script
+        assert "bottle" not in script
+
+    orbs_spec = Stage3DSpec(
+        model_path=None,
+        preset_geometry="refractive-lens-orbs",
+        dof_fstop=1.8,
+    )
+    orbs_script = build_blender_stage_script(orbs_spec)
+    ast.parse(orbs_script)
+    assert "1.48" in orbs_script
+    assert "RefractiveOrb" in orbs_script
+    assert "aperture_fstop = 1.8" in orbs_script
+    assert "hero_obj" in orbs_script
+    assert "bottle" not in orbs_script
+
+
+@pytest.mark.skipif(shutil.which("blender") is None, reason="blender not installed")
+def test_live_blender_executes_device_rig_scripts_without_name_errors(tmp_path: Path) -> None:
+    screen_png = tmp_path / "ui_screen.png"
+    Image.new("RGBA", (320, 480), (20, 40, 90, 255)).save(screen_png)
+
+    for preset in ("curved-phone-ui", "glass-laptop-slab", "refractive-lens-orbs"):
+        spec = Stage3DSpec(
+            model_path=None,
+            preset_geometry=preset,
+            dof_fstop=1.8,
+            screen_texture_path=screen_png if preset != "refractive-lens-orbs" else None,
+        )
+        script_file = tmp_path / f"{preset}.py"
+        script_file.write_text(build_blender_stage_script(spec), encoding="utf-8")
+        proc = subprocess.run(
+            [
+                "blender",
+                "-b",
+                "--factory-startup",
+                "--python-exit-code",
+                "1",
+                "--python",
+                str(script_file),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert proc.returncode == 0, f"{preset} failed:\n{proc.stdout}\n{proc.stderr}"

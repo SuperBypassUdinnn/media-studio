@@ -94,3 +94,51 @@ def test_cli_beats_writes_json(tmp_path: Path):
     assert out.is_file()
     data = json.loads(out.read_text())
     assert {"bpm", "beats", "downbeats", "energy", "sections"} <= set(data.keys())
+
+
+def _write_double_time_48khz_wav(path: Path, bpm: float = 161.5, duration: float = 10.0) -> None:
+    """Write a 48 kHz accented double-time click track (every 2nd beat accented)."""
+    sr = 48000
+    n = int(duration * sr)
+    t = np.arange(n) / sr
+    signal = 0.02 * np.sin(2 * np.pi * 220.0 * t)
+    click_n = int(0.025 * sr)
+    click_t = np.arange(click_n) / sr
+    click = np.sin(2 * np.pi * 1000.0 * click_t) * np.hanning(click_n)
+    interval = 60.0 / bpm
+    pos = 0.0
+    idx = 0
+    while pos < duration:
+        i = int(pos * sr)
+        end = min(i + click_n, n)
+        amp = 1.0 if (idx % 2 == 0) else 0.55
+        signal[i:end] += amp * click[: end - i]
+        pos += interval
+        idx += 1
+    peak = float(np.max(np.abs(signal)))
+    if peak > 0:
+        signal = signal / peak * 0.9
+    pcm = (signal * 32767).astype(np.int16)
+    with wave.open(str(path), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(sr)
+        wav.writeframes(pcm.tobytes())
+
+
+@NEEDS_LIBROSA
+def test_analyze_rhythm_matches_media_mcp_on_double_time_track(tmp_path: Path):
+    import librosa
+
+    wav = tmp_path / "double-time-161.5.wav"
+    _write_double_time_48khz_wav(wav, bpm=161.5, duration=10.0)
+
+    result = analyze_rhythm(wav)
+
+    y_ref, sr_ref = librosa.load(str(wav), sr=22050, mono=True)
+    onset_env = librosa.onset.onset_strength(y=y_ref, sr=sr_ref)
+    ref_tempo, _ = librosa.beat.beat_track(onset_envelope=onset_env, sr=sr_ref)
+    expected_bpm = round(float(np.ravel(ref_tempo)[0]), 2)
+
+    assert 150.0 <= result["bpm"] <= 172.0
+    assert result["bpm"] == pytest.approx(expected_bpm, abs=0.5)

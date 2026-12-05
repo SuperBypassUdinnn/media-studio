@@ -10,6 +10,8 @@ from typing import ClassVar
 import pytest
 
 from media_studio.ledger import (
+    ASSET_CLASSES,
+    STAGING_CLASS_FOR_KIND,
     LedgerError,
     LicensePolicyError,
     QuotaError,
@@ -191,6 +193,36 @@ def test_stage_asset_needs_exactly_one_source(project: Project, asset_file: Path
 def test_stage_asset_rejects_unknown_class(project: Project, asset_file: Path) -> None:
     with pytest.raises(LedgerError, match="unknown asset class"):
         stage_asset(project, class_name="holograms", license_text="CC0", local_file=asset_file)
+
+
+def test_stage_asset_maps_svg_alias_to_design(project: Project, tmp_path: Path) -> None:
+    svg_file = tmp_path / "incoming" / "sparkles.svg"
+    svg_file.parent.mkdir(parents=True, exist_ok=True)
+    svg_file.write_text('<svg xmlns="http://www.w3.org/2000/svg"/>', encoding="utf-8")
+
+    assert "svg" not in ASSET_CLASSES
+    assert STAGING_CLASS_FOR_KIND["svg"] == "design"
+
+    staged = stage_asset(
+        project,
+        class_name="svg",
+        license_text="CC0",
+        source_url="https://api.iconify.design/tabler/sparkles.svg",
+        attribution="Tabler Icons",
+        provider="iconify",
+        local_file=svg_file,
+        retrieved_at=FIXED_TIME,
+    )
+
+    assert staged.class_name == "design"
+    assert staged.relative == "assets/design/sparkles.svg"
+    assert staged.path.is_file()
+    assert not (project.root / "assets" / "svg").exists()
+
+    fields = read_sidecar(staged.path)
+    assert fields["Class"] == "design"
+    assert fields["File"] == "assets/design/sparkles.svg"
+    assert fields["SPDX-License-Identifier"] == "CC0-1.0"
 
 
 def test_stage_asset_missing_file_is_an_error(project: Project, tmp_path: Path) -> None:

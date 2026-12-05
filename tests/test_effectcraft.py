@@ -1012,3 +1012,17 @@ def test_promo_preset_keyframes_actually_animate(tmp_path, monkeypatch):
     f0 = frame(0.0)
     f1 = frame(0.5)
     assert np.abs(f0 - f1).mean() > 3.0, "hook-slam frames are identical (no animation)"
+
+
+def test_effectcraft_runner_uses_craft_adapter(tmp_path: Path) -> None:
+    from media_studio.craft_adapter import CraftAppAdapter
+    from media_studio.effectcraft import EffectCraftRunner
+
+    fake_cli = tmp_path / "effectcraft-cli"
+    fake_cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_cli.chmod(0o755)
+    runner = EffectCraftRunner(cli_path=fake_cli)
+    assert isinstance(runner._adapter, CraftAppAdapter)
+    assert runner._adapter.dialect.app == "effectcraft"
+    payload = runner._adapter.build_script_payload([{"id": "comp.new", "params": {"name": "M"}}])
+    assert '"comp.new"' in payload

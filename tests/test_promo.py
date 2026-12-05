@@ -1473,3 +1473,94 @@ def test_render_promo_passes_adjusted_placement_params(tmp_path, monkeypatch):
     assert params.get("card_anchor_y") == 0.30, params
     assert params.get("card_scale") == 0.50, params
     assert params.get("layout_zone") == "hero-center", params
+
+
+def test_promo_plan_v2_schema_validation_and_cli(tmp_path: Path, capsys) -> None:
+    from media_studio.cli.__main__ import main as cli_main
+    from media_studio.promo_schema import SCHEMA_PATH, validate_promo_plan_v2
+
+    assert SCHEMA_PATH.is_file()
+    valid_plan = {
+        "project_slug": "demo",
+        "aspects": ["16:9"],
+        "script": "Hook. CTA.",
+        "total_duration": 4.0,
+        "audio_mode": "bgm-only",
+        "promo_style": "motion",
+        "composer": "v2",
+        "continuous_world": True,
+        "sfx_profile": "minimal-saas",
+        "snap_to_music": False,
+        "beat_grid": [0.0, 2.0],
+        "beats": [
+            {
+                "kind": "hook",
+                "text": "Hook",
+                "duration": 2.0,
+                "world_group": "world1",
+                "scene": {
+                    "stage": {"background": "#0B1020"},
+                    "lights": [{"type": "point", "intensity": 120}],
+                    "camera": {"fov": 35},
+                    "layers": [
+                        {"type": "figcraft", "title": "Metrics"},
+                        {"type": "vectorcraft", "portal_preset": "sparkle"},
+                        {"type": "text", "text": "FAST", "text_animator": {"preset": "rise"}},
+                    ],
+                    "color_sweep": {"color": "#8B5CF6"},
+                    "color_wave": {"speed": 1.2},
+                },
+            }
+        ],
+    }
+    assert validate_promo_plan_v2(valid_plan) == []
+
+    bad_plan = {
+        **valid_plan,
+        "audio_mode": "podcast",
+        "beats": [
+            {
+                "kind": "hook",
+                "text": "Bad",
+                "duration": 2.0,
+                "scene": {"layers": [{"type": "nonexistent_layer"}]},
+            }
+        ],
+    }
+    errors = validate_promo_plan_v2(bad_plan)
+    assert any("audio_mode" in e for e in errors)
+    assert any("layers[0]" in e for e in errors)
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "project.yaml").write_text(
+        "slug: demo\ntitle: Demo\nstatus: draft\ndeliverables: []\nbrand:\n  palette:\n"
+        "    primary: '#0B1020'\n    accent: '#8B5CF6'\nassets: {}\n",
+        encoding="utf-8",
+    )
+    rc_schema = cli_main(["promo", "schema"])
+    assert rc_schema == 0
+    schema_out = json.loads(capsys.readouterr().out)
+    assert "properties" in schema_out
+
+    out_plan = tmp_path / "plan.json"
+    rc_plan = cli_main(
+        [
+            "promo",
+            "plan",
+            str(proj),
+            "--script",
+            "Hook. Body. CTA.",
+            "--composer",
+            "v2",
+            "--validate",
+            "--out",
+            str(out_plan),
+        ]
+    )
+    assert rc_plan == 0 and out_plan.is_file()
+
+    bad_file = tmp_path / "bad-plan.json"
+    bad_file.write_text(json.dumps(bad_plan), encoding="utf-8")
+    rc_bad = cli_main(["promo", "validate", str(bad_file)])
+    assert rc_bad != 0

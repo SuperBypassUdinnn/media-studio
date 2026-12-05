@@ -251,6 +251,16 @@ def _stage_svg(staging: Path, *, online: bool) -> list[Path]:
     return written
 
 
+def _iconify_spdx(stem: str) -> tuple[str, str]:
+    """Return ``(spdx_license, license_tag)`` for Iconify sets vs bundled primitives."""
+
+    if stem.startswith("iconify-lucide-"):
+        return "ISC", "isc"
+    if stem.startswith("iconify-tabler-"):
+        return "MIT", "mit"
+    return "CC0", "cc0"
+
+
 def _register_svg(root, staging, signatures, report, online: bool) -> None:
     for path in _stage_svg(staging, online=online):
         try:
@@ -260,12 +270,14 @@ def _register_svg(root, staging, signatures, report, online: bool) -> None:
         except OSError as error:
             report.errors.append(f"{path.name}: {error}")
             continue
+        spdx, lic_tag = _iconify_spdx(path.stem)
         _register(
             root,
             path,
             name=path.stem,
             type=IMAGE,
-            tags=["svg", "image", "icon", "cc0"],
+            tags=["svg", "image", "icon", lic_tag],
+            license=spdx,
             signatures=signatures,
             report=report,
         )
@@ -407,13 +419,19 @@ def _stage_lut(staging: Path) -> list[Path]:
         target.write_text(builder(), encoding="utf-8")
         written.append((target, tags))
 
+    bundled_dir = Path(__file__).resolve().parent / "data" / "luts"
+    if bundled_dir.is_dir():
+        for cube_file in sorted(bundled_dir.glob("*.cube")):
+            written.append((cube_file, ["lut", "bundled", cube_file.stem]))
+
     return written
 
 
 def _register_lut(root, staging, signatures, report) -> None:
     for path, tags in _stage_lut(staging):
-        if "LUT_3D_SIZE 33" not in path.read_text(encoding="utf-8").splitlines()[0]:
-            report.errors.append(f"{path.name}: not a 33 LUT")
+        header_lines = "\n".join(path.read_text(encoding="utf-8").splitlines()[:12])
+        if "LUT_3D_SIZE" not in header_lines:
+            report.errors.append(f"{path.name}: missing LUT_3D_SIZE header")
             continue
         _register(
             root,

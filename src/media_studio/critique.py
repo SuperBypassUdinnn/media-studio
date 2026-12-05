@@ -1,4 +1,19 @@
-"""Dual-Gate Visual & Semantic Quality Critic for Media-Studio projects."""
+"""Dual-Gate Visual & Semantic Quality Critic for Media-Studio projects.
+
+Purpose:
+    Enforces quantitative montage, exposure, WCAG contrast, multi-cluster
+    CIELAB palette harmony, and 7-axis vision rubric gates.
+
+Data & Logic Flow:
+    Keyframe PNGs + ``Project`` brand tokens -> Pillow/NumPy clustering &
+    CIELAB distance checks -> structured defect dicts for ``ms promo critique``.
+
+Key Components:
+    - ``critique_montage``: Shot scale, eye-trace, and sensory-beat checks.
+    - ``critique_palette``: WCAG contrast + k-cluster surface & editorial
+      inversion palette validation.
+    - ``validate_vision_rubric``: 7-axis signed report freshness & score gate.
+"""
 
 from __future__ import annotations
 
@@ -153,8 +168,24 @@ def critique_montage(scene_specs: Sequence[dict[str, Any]]) -> list[dict[str, An
     return defects
 
 
+def _dominant_clusters(thumb: Image.Image, k: int = 4) -> list[tuple[tuple[int, int, int], float]]:
+    """Return ``[(rgb, share), ...]`` of dominant quantized color clusters."""
+
+    quantized = thumb.quantize(colors=max(2, int(k)), method=Image.Quantize.MEDIANCUT)
+    raw_pal = quantized.getpalette() or []
+    counts = quantized.getcolors(maxcolors=max(2, int(k)) + 4) or []
+    total = float(sum(c for c, _ in counts)) or 1.0
+    clusters: list[tuple[tuple[int, int, int], float]] = []
+    for count, idx in sorted(counts, reverse=True):
+        base = int(idx) * 3
+        if base + 2 < len(raw_pal):
+            rgb = (int(raw_pal[base]), int(raw_pal[base + 1]), int(raw_pal[base + 2]))
+            clusters.append((rgb, float(count) / total))
+    return clusters
+
+
 def critique_palette(project: Project, frame_paths: Sequence[Path]) -> list[dict[str, Any]]:
-    """Evaluate color palette selection, WCAG contrast, and CIELAB 60-30-10 adherence."""
+    """Evaluate color palette selection, WCAG contrast, and multi-cluster CIELAB harmony."""
     defects: list[dict[str, Any]] = []
     palette = getattr(project.brand, "palette", {}) or {}
     primary = _hex_to_rgb(palette.get("primary", "#080B11"))
@@ -173,8 +204,15 @@ def critique_palette(project: Project, frame_paths: Sequence[Path]) -> list[dict
             }
         )
 
-    # Dominant surface cluster check against primary & secondary
-    target_labs = [_rgb_to_lab(c) for c in (primary, secondary)]
+    # Multi-cluster surface + accent palette tokens
+    declared_tokens: list[tuple[int, int, int]] = [primary, secondary]
+    for key in ("accent", "surface", "surface_light", "surface_dark", "background"):
+        val = palette.get(key)
+        if isinstance(val, str) and val.strip():
+            declared_tokens.append(_hex_to_rgb(val))
+    declared_labs = [_rgb_to_lab(c) for c in declared_tokens]
+    editorial_labs = [_rgb_to_lab(_hex_to_rgb("#F4F7FC")), _rgb_to_lab(_hex_to_rgb("#0B1020"))]
+
     for fpath in frame_paths:
         if not fpath.is_file():
             continue
@@ -182,7 +220,6 @@ def critique_palette(project: Project, frame_paths: Sequence[Path]) -> list[dict
             with Image.open(fpath) as im:
                 thumb = im.convert("RGB").resize((64, 36))
                 arr = np.array(thumb, dtype=np.float32).reshape(-1, 3)
-                mean_rgb = tuple(int(x) for x in arr.mean(axis=0))
                 mean_gray = float(arr.mean())
                 if mean_gray < EXPOSURE_FLOOR_MEAN_GRAY:
                     defects.append(
@@ -196,15 +233,27 @@ def critique_palette(project: Project, frame_paths: Sequence[Path]) -> list[dict
                             "corrective_action": "Add key/rim light or raise HDRI strength",
                         }
                     )
-                frame_lab = _rgb_to_lab(mean_rgb)
-                min_de = min(_delta_e(frame_lab, t_lab) for t_lab in target_labs)
-                if min_de > 38.0:
+                clusters = _dominant_clusters(thumb, k=4)
+                if not clusters:
+                    continue
+                sig_rgbs = [rgb for rgb, share in clusters if share >= 0.03]
+                has_wcag_pair = any(
+                    _wcag_contrast(c1, c2) >= 4.5
+                    for i, c1 in enumerate(sig_rgbs)
+                    for c2 in sig_rgbs[i + 1 :]
+                )
+                target_labs = declared_labs + (editorial_labs if has_wcag_pair else [])
+                weighted_de = sum(
+                    share * min(_delta_e(_rgb_to_lab(rgb), t_lab) for t_lab in target_labs)
+                    for rgb, share in clusters
+                )
+                if weighted_de > 38.0:
                     defects.append(
                         {
                             "category": "palette",
                             "severity": "error",
                             "defect": (
-                                f"Frame {fpath.name} off-palette (Delta-E {min_de:.1f} > 38)"
+                                f"Frame {fpath.name} off-palette (Delta-E {weighted_de:.1f} > 38)"
                             ),
                             "corrective_action": "Align 3D lighting and grading with brand palette",
                         }

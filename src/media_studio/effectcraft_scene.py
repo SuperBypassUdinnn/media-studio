@@ -24,12 +24,15 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from media_studio import effectcraft_svg, svg_acquire
+from media_studio import figcraft, svg_acquire, vectorcraft
 from media_studio.effectcraft import EffectCraftError, EffectCraftRunner
 from media_studio.effectcraft_scene_helpers import (
     animate_prop_commands,
-    hex_to_rgba,
-    materialize_card_png,
+    ensure_exact_png_size,
+    import_card_layer_commands,
+    import_media_file_commands,
+    paste_svg_layer_commands,
+    resolve_preview_geometry,
     resolve_size2,
     resolve_vec3,
     stage_commands,
@@ -40,7 +43,9 @@ from media_studio.effectcraft_scene_text import (
     text_3d_and_animator_commands,
 )
 
-SUPPORTED_LAYER_TYPES = frozenset({"card", "image", "svg", "text", "shape"})
+SUPPORTED_LAYER_TYPES = frozenset(
+    {"card", "image", "html_video", "svg", "text", "shape", "figcraft", "vectorcraft", "anicraft"}
+)
 
 
 def build_custom_scene_commands(
@@ -91,93 +96,71 @@ def build_custom_scene_commands(
         three_d = bool(layer.get("three_d", True))
         motion_blur = bool(layer.get("motion_blur", False))
 
-        is_html_card = ltype in ("card", "image") and bool(layer.get("html"))
-        dpr = float(layer.get("dpr", 2.0)) if is_html_card else 1.0
-        if ltype in ("card", "image"):
-            asset_path = materialize_card_png(
+        animate_html = ltype == "html_video" or (
+            ltype in ("card", "image")
+            and bool(layer.get("html"))
+            and (bool(layer.get("animate_html", False)) or "html_duration" in layer)
+        )
+        is_html_still = ltype in ("card", "image") and bool(layer.get("html")) and not animate_html
+        if ltype == "anicraft":
+            from media_studio import anicraft
+
+            dpr = 1.0
+            asset_path = anicraft.materialize_scene_layer(
+                layer,
+                scratch_dir,
+                width=width,
+                height=height,
+                fps=fps,
+                base_dir=base_dir,
+                index=idx,
+            )
+            name, card_cmds = import_media_file_commands(asset_path, layer, scratch_dir, index=idx)
+            cmds.extend(card_cmds)
+        elif ltype == "figcraft":
+            dpr = float(layer.get("dpr", layer.get("render_scale", 2.0)))
+            asset_path = figcraft.materialize_scene_layer(
                 layer, scratch_dir, width=width, height=height, base_dir=base_dir, index=idx
             )
-            # Ensure unique imported layer name by copying if filename collides
-            target_file = scratch_dir / f"l{idx:02d}_{asset_path.name}"
-            if asset_path.resolve() != target_file.resolve():
-                target_file.write_bytes(asset_path.read_bytes())
-            name = target_file.name
-            cmds.append(
-                {"id": "file.import", "params": {"paths": [str(target_file)], "addToComp": True}}
+            name, card_cmds = import_media_file_commands(asset_path, layer, scratch_dir, index=idx)
+            cmds.extend(card_cmds)
+        elif ltype in ("card", "image", "html_video"):
+            dpr = float(layer.get("dpr", 2.0)) if is_html_still else 1.0
+            name, card_cmds = import_card_layer_commands(
+                layer,
+                scratch_dir,
+                width=width,
+                height=height,
+                base_dir=base_dir,
+                index=idx,
+                duration=duration,
+                fps=fps,
+                animate_html=animate_html,
             )
-        elif ltype == "svg":
-            svg_markup = str(layer.get("svg") or "")
-            if not svg_markup and layer.get("path"):
-                raw_p = Path(str(layer["path"]))
-                svg_p = raw_p if raw_p.is_absolute() or base_dir is None else (base_dir / raw_p)
-                svg_markup = svg_p.read_text(encoding="utf-8")
-            elif not svg_markup and layer.get("query"):
-                res = svg_acquire.acquire_svg_asset(
-                    str(layer["query"]), scratch_dir / f"svg_{idx}", allow_gen_fallback=False
+            cmds.extend(card_cmds)
+        elif ltype in ("svg", "vectorcraft"):
+            dpr = 1.0
+            if ltype == "vectorcraft":
+                svg_markup = vectorcraft.materialize_scene_svg(
+                    layer, scratch_dir, width=width, height=height, base_dir=base_dir, index=idx
                 )
-                if res.path.is_file() and res.format == "svg":
-                    svg_markup = res.path.read_text(encoding="utf-8")
+            else:
+                svg_markup = str(layer.get("svg") or "")
+                if not svg_markup and layer.get("path"):
+                    raw_p = Path(str(layer["path"]))
+                    svg_p = raw_p if raw_p.is_absolute() or base_dir is None else (base_dir / raw_p)
+                    svg_markup = svg_p.read_text(encoding="utf-8")
+                elif not svg_markup and layer.get("query"):
+                    res = svg_acquire.acquire_svg_asset(
+                        str(layer["query"]), scratch_dir / f"svg_{idx}", allow_gen_fallback=False
+                    )
+                    if res.path.is_file() and res.format == "svg":
+                        svg_markup = res.path.read_text(encoding="utf-8")
             if not svg_markup:
                 continue
-            sanitized = effectcraft_svg.sanitize_svg_for_effectcraft(svg_markup)
-            cmds.append({"id": "edit.pasteSvg", "params": {"svg": sanitized, "name": name}})
-            if layer.get("trim"):
-                cmds.append({"id": "layer.addShapeItem", "params": {"layer": name, "kind": "trim"}})
-                t_start = float(layer.get("trim_delay", 0.05))
-                t_end = min(duration, t_start + float(layer.get("trim_duration", 0.8)))
-                cmds.append(
-                    {
-                        "id": "prop.addKey",
-                        "params": {
-                            "layer": name,
-                            "path": "contents/trim/end",
-                            "time": round(t_start, 4),
-                            "value": 0.0,
-                        },
-                    }
-                )
-                cmds.append(
-                    {
-                        "id": "prop.addKey",
-                        "params": {
-                            "layer": name,
-                            "path": "contents/trim/end",
-                            "time": round(t_end, 4),
-                            "value": 100.0,
-                        },
-                    }
-                )
-            if layer.get("extrusion"):
-                cmds.append(
-                    {
-                        "id": "prop.set",
-                        "params": {
-                            "layer": name,
-                            "path": "geometryOptions/extrusionDepth",
-                            "value": float(layer.get("extrusion_depth", 14.0)),
-                        },
-                    }
-                )
-                for kind, key, prop_p in (
-                    ("frontColor", "front_color", "contents/front/color"),
-                    ("bevelColor", "bevel_color", "contents/bevel/color"),
-                    ("sideColor", "side_color", "contents/side/color"),
-                ):
-                    if layer.get(key):
-                        cmds.append(
-                            {"id": "layer.addShapeItem", "params": {"layer": name, "kind": kind}}
-                        )
-                        cmds.append(
-                            {
-                                "id": "prop.set",
-                                "params": {
-                                    "layer": name,
-                                    "path": prop_p,
-                                    "value": hex_to_rgba(str(layer[key])),
-                                },
-                            }
-                        )
+            cmds.extend(paste_svg_layer_commands(name, svg_markup, layer, duration=duration))
         elif ltype == "shape":
+            dpr = 1.0
             shape_size = resolve_size2(
                 layer, width=width, height=height, default_px=[round(min(width, height) * 0.45)] * 2
             )
@@ -221,6 +204,7 @@ def build_custom_scene_commands(
                     }
                 )
         elif ltype == "text":
+            dpr = 1.0
             raw_size = float(layer.get("size", 0.075))
             font_px = round(raw_size * min(width, height), 1) if raw_size <= 1.0 else raw_size
             text_params: dict[str, Any] = {
@@ -246,7 +230,7 @@ def build_custom_scene_commands(
                 }
             )
             default_self_lit = not (
-                (ltype == "svg" and bool(layer.get("extrusion")))
+                (ltype in ("svg", "vectorcraft") and bool(layer.get("extrusion")))
                 or (ltype == "text" and float(layer.get("extrusion_depth", 0.0)) > 0.0)
             )
             cmds.extend(
@@ -554,20 +538,24 @@ def render_custom_scene_frame(
     time_sec: float | None = None,
     base_dir: Path | None = None,
     runner: EffectCraftRunner | None = None,
+    canonical_width: int | None = None,
+    canonical_height: int | None = None,
 ) -> Path:
-    """Render a real mid-beat PNG frame from a multi-layer EffectCraft scene."""
+    """Render a mid-beat PNG frame at canonical deliverable scale so framing matches 1:1."""
 
     output_png = Path(output_png)
     output_png.parent.mkdir(parents=True, exist_ok=True)
     ec_runner = runner or EffectCraftRunner()
     at_s = round(duration * 0.55, 3) if time_sec is None else float(time_sec)
-
+    base_w, base_h, scale = resolve_preview_geometry(
+        width, height, canonical_width=canonical_width, canonical_height=canonical_height
+    )
     with tempfile.TemporaryDirectory(prefix="ec-sb-", dir="/tmp/opencode") as tmp:
         scratch = Path(tmp)
         cmds = build_custom_scene_commands(
             scene_spec,
-            width=width,
-            height=height,
+            width=base_w,
+            height=base_h,
             duration=duration,
             fps=fps,
             scratch=scratch,
@@ -575,6 +563,7 @@ def render_custom_scene_frame(
         )
         ecproj = scratch / "storyboard_scene.ecproj"
         ec_runner.run_commands(cmds, empty=True, save_as=ecproj)
-        return ec_runner.render_frame(
-            ecproj, output_png, seconds=at_s, transparent=False, scale=1.0
+        rendered = ec_runner.render_frame(
+            ecproj, output_png, seconds=at_s, transparent=False, scale=scale
         )
+    return ensure_exact_png_size(rendered, int(width), int(height))

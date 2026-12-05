@@ -484,3 +484,56 @@ def test_critique_promo_blocks_static_hold_and_caption_bleed_and_unsynced_av(
     assert "av-sync" in categories
     assert "caption-sync" in categories
     assert "fallback" in categories
+
+
+def test_storyboard_scales_custom_scene_1_to_1_for_aspect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from media_studio import promo_storyboard
+
+    root = _make_project(tmp_path)
+    project = load_project(root)
+    calls: list[dict[str, object]] = []
+
+    def _fake_render_custom_scene_frame(
+        scene_spec: dict[str, object],
+        output_png: Path,
+        **kwargs: object,
+    ) -> Path:
+        calls.append({"scene": scene_spec, **kwargs})
+        output_png.parent.mkdir(parents=True, exist_ok=True)
+        w = int(kwargs.get("width", 960))
+        h = int(kwargs.get("height", 540))
+        from PIL import Image
+
+        Image.new("RGBA", (w, h), (15, 23, 42, 255)).save(output_png)
+        return output_png
+
+    monkeypatch.setattr(
+        "media_studio.effectcraft_scene.render_custom_scene_frame",
+        _fake_render_custom_scene_frame,
+    )
+    plan = PromoPlan(
+        project_slug=project.slug,
+        aspects=("9:16",),
+        script="Hook.",
+        beats=(
+            PromoBeat(
+                kind="hook",
+                text="Hook.",
+                duration=2.5,
+                layout_zone="center",
+                scene={"stage": {"background": "#0B1020"}, "layers": []},
+            ),
+        ),
+        references=(),
+        estimated_gen_calls=0,
+        total_duration=2.5,
+    )
+    out = root / "out" / "promo" / "storyboard.png"
+    promo_storyboard.render_real_storyboard(project, plan, out)
+    assert len(calls) == 1
+    assert calls[0]["canonical_width"] == 1080
+    assert calls[0]["canonical_height"] == 1920
+    assert calls[0]["width"] == 540
+    assert calls[0]["height"] == 960

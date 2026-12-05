@@ -68,6 +68,11 @@ def register_promo_parser(subparsers: argparse._SubParsersAction) -> None:
         default="v1",
         help="composer engine version: v1 or v2 (default: v1)",
     )
+    plan_parser.add_argument(
+        "--validate",
+        action="store_true",
+        help="validate the generated plan against schemas/promo-plan-v2.schema.json",
+    )
     plan_parser.set_defaults(func=cmd_promo_plan)
 
     render_parser = sub.add_parser("render", help="render promo deliverables from a plan")
@@ -165,6 +170,21 @@ def register_promo_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     critique_parser.set_defaults(func=cmd_promo_critique)
 
+    schema_parser = sub.add_parser("schema", help="print or export Promo Plan v2 JSON schema")
+    schema_parser.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="write schema JSON to this path instead of stdout",
+    )
+    schema_parser.set_defaults(func=cmd_promo_schema)
+
+    validate_parser = sub.add_parser(
+        "validate", help="validate a promo-plan.json file against Promo Plan v2 schema"
+    )
+    validate_parser.add_argument("plan", type=Path, help="path to promo-plan.json")
+    validate_parser.set_defaults(func=cmd_promo_validate)
+
 
 def _read_script_arg(value: str) -> str:
     if "\n" not in value and len(value) < 256:
@@ -223,7 +243,11 @@ def cmd_promo_plan(args: argparse.Namespace) -> int:
             promo_style=getattr(args, "style", "motion"),
             composer=getattr(args, "composer", "v1"),
         )
-    except (PromoError, ManifestError, OSError) as error:
+        if getattr(args, "validate", False):
+            from media_studio.promo_schema import assert_valid_promo_plan_v2
+
+            assert_valid_promo_plan_v2(plan)
+    except (PromoError, ManifestError, OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_FAILURE
 
@@ -351,3 +375,38 @@ def cmd_promo_critique(args: argparse.Namespace) -> int:
 
     _print_critique_table(report, numbered=args.numbered)
     return EXIT_OK if report.get("ok") else EXIT_FAILURE
+
+
+def cmd_promo_schema(args: argparse.Namespace) -> int:
+    from media_studio.promo_schema import load_promo_v2_schema
+
+    payload = json.dumps(load_promo_v2_schema(), indent=2) + "\n"
+    if args.out is not None:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(payload, encoding="utf-8")
+        print(f"wrote schema -> {out_path}")
+    else:
+        print(payload, end="")
+    return EXIT_OK
+
+
+def cmd_promo_validate(args: argparse.Namespace) -> int:
+    from media_studio.promo_schema import validate_promo_plan_v2
+
+    plan_path = Path(args.plan)
+    if not plan_path.is_file():
+        print(f"error: plan file not found: {plan_path}", file=sys.stderr)
+        return EXIT_FAILURE
+    try:
+        data = json.loads(plan_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        print(f"error: failed to parse plan JSON: {error}", file=sys.stderr)
+        return EXIT_FAILURE
+    errors = validate_promo_plan_v2(data)
+    if errors:
+        for err in errors:
+            print(f"error: {err}", file=sys.stderr)
+        return EXIT_FAILURE
+    print(f"valid promo-plan-v2: {plan_path}")
+    return EXIT_OK

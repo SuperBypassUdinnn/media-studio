@@ -270,9 +270,10 @@ def export_promo_v2_fcproj(
     output_mp4: Path,
     *,
     target_lufs: float = -14.0,
+    fps: float | None = None,
     runner: FilmCraftRunner | None = None,
 ) -> Path:
-    """Export FilmCraft project to h264 MP4 with specified loudness."""
+    """Export FilmCraft project to h264 MP4 with specified loudness and BT.709 tags."""
 
     runner = runner or FilmCraftRunner()
     output_mp4 = output_mp4.resolve()
