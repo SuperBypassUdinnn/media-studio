@@ -1368,13 +1368,23 @@ def trace(
                 f"{_VECTOR_INSTALL_HINT}"
             ) from None
         colormode = "color" if mode == "color" else "binary"
-        vtracer.convert_image_to_svg_py(
-            str(intermediate),
-            str(out),
-            colormode=colormode,
-            color_precision=max(1, min(colors, 256)),
-            filter_speckle=despeckle if despeckle > 0 else 1,
-        )
+        precision = max(1, min(colors, 256))
+        speckle = despeckle if despeckle > 0 else 1
+        if hasattr(vtracer, "convert_image_to_svg_py"):
+            vtracer.convert_image_to_svg_py(
+                str(intermediate),
+                str(out),
+                colormode=colormode,
+                color_precision=precision,
+                filter_speckle=speckle,
+            )
+        else:
+            cfg = vtracer.Config(
+                clustering="color-cluster" if mode == "color" else "bw",
+                color_precision=precision,
+                filter_speckle=speckle,
+            )
+            cfg.convert_file(str(intermediate), str(out))
         svg_text = out.read_text(encoding="utf-8")
         svg_text = _normalise_potrace_svg(
             svg_text,
