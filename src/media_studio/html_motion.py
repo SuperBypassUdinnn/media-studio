@@ -329,3 +329,68 @@ def render_html_motion(
         transparent=transparent,
         duration=duration,
     )
+
+
+def render_html_still_png(
+    template: str | Path,
+    *,
+    output: Path,
+    params: dict[str, Any] | None = None,
+    project: Project | None = None,
+    width: int = 1200,
+    height: int = 900,
+    transparent: bool = True,
+    time_sec: float = 0.5,
+    device_scale_factor: float = 1.0,
+) -> Path:
+    """Capture one high-DPI PNG frame from a bundled template or custom project HTML."""
+
+    if sync_playwright is None:
+        raise HtmlMotionError("playwright is not installed")
+
+    template_path = resolve_template(template)
+    output_path = Path(output)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    seek_params = _brand_params(project)
+    seek_params.update(params or {})
+    seek_params.update({"width": width, "height": height, "transparent": transparent})
+
+    try:
+        with sync_playwright() as playwright_obj:
+            chromium = _resolve_chromium_executable(playwright_obj)
+            if chromium is None:
+                raise HtmlMotionError("no Chromium executable found")
+            browser = playwright_obj.chromium.launch(
+                executable_path=chromium,
+                headless=True,
+                args=["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"],
+            )
+            try:
+                context = browser.new_context(
+                    viewport={"width": width, "height": height},
+                    device_scale_factor=max(1.0, float(device_scale_factor)),
+                )
+                try:
+                    page = context.new_page()
+                    page.goto(template_path.as_uri(), wait_until="networkidle")
+                    if transparent:
+                        page.add_style_tag(
+                            content="html, body { background: transparent !important; }"
+                        )
+                    page.evaluate(
+                        "(p) => { if (typeof window.__msSeek === 'function') "
+                        "window.__msSeek(p.t, 15, 30, p.p); }",
+                        {"t": time_sec, "p": seek_params},
+                    )
+                    page.evaluate("() => new Promise((r) => requestAnimationFrame(r))")
+                    page.evaluate("() => document.fonts.ready")
+                    page.screenshot(path=output_path, omit_background=transparent)
+                finally:
+                    context.close()
+            finally:
+                browser.close()
+    except HtmlMotionError:
+        raise
+    except Exception as error:
+        raise HtmlMotionError(f"html still render failed: {error}") from error
+    return output_path

@@ -111,7 +111,7 @@ def compute_scene_cache_key(project: Project, scene: SceneNode, *, aspect: str, 
 SCHEMA_PATH = Path(__file__).resolve().parent.parent.parent / "schemas" / "scene-graph.schema.json"
 
 #: Engines declared by the scene-graph schema, in canonical order.
-VALID_ENGINES = ("blender-3d", "effectcraft", "html-motion", "remotion", "flow-gen", "composite")
+VALID_ENGINES = ("blender-3d", "effectcraft", "html-motion", "flow-gen", "composite")
 
 
 def _load_valid_engines() -> tuple[str, ...]:
@@ -196,10 +196,16 @@ def render_blender_3d_clip(
         scratch = Path(tmp_dir)
         raw_clip = scratch / "raw.mp4"
 
-        # 1. Base 3D Render with True 3D Typography in Blender
+        b3d = dict(scene.blender_3d or {})
+        raw_model = b3d.get("model_path")
+        model_path = (
+            (project.root / raw_model)
+            if raw_model and not Path(str(raw_model)).is_absolute()
+            else (Path(str(raw_model)) if raw_model else None)
+        )
         stage_spec = Stage3DSpec(
-            model_path=None,
-            preset_geometry="luxury-perfume-flacon",
+            model_path=model_path,
+            preset_geometry=str(b3d.get("preset_geometry", "minimal-studio-pedestal")),
             shot_scale=scene.shot_scale,
             camera_angle=scene.camera_angle,
             camera_move=str(scene.camera.get("move", "slow-dolly-in")),
@@ -290,8 +296,13 @@ def render_html_motion_clip(
 
     params = dict(scene.camera or {})
     params.update({"duration": scene.duration, "transparent": False})
+    template_name = str(
+        (scene.camera or {}).get("template")
+        or (scene.flow_gen or {}).get("template")
+        or "cinematic-product-hero.html"
+    )
     render_html_motion(
-        "cinematic-product-hero.html",
+        template_name,
         output=output_mp4,
         params=params,
         project=project,
@@ -313,7 +324,21 @@ def render_composite_clip(
     height: int = 1080,
     fps: int = 60,
 ) -> Path:
-    """Composite engine: the default render path (master 3D stage + optical finish)."""
+    """Composite engine: routes custom EffectCraft scenes when declared, else 3D stage."""
+    flow_cfg = scene.flow_gen or {}
+    if isinstance(flow_cfg, dict) and ("layers" in flow_cfg or "stage" in flow_cfg):
+        from media_studio import effectcraft_scene
+
+        return effectcraft_scene.render_custom_scene(
+            flow_cfg,
+            output_mp4,
+            width=width,
+            height=height,
+            duration=scene.duration,
+            fps=float(fps),
+            transparent=False,
+            base_dir=project.root,
+        )
     return render_blender_3d_clip(
         project, scene, output_mp4, aspect=aspect, width=width, height=height, fps=fps
     )

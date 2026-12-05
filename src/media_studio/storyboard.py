@@ -26,7 +26,7 @@ def render_scene_keyframe(
     rendering the Blender 3D flacon path:
 
       - ``effectcraft``   -> single EffectCraft frame (render-frame)
-      - ``html-motion`` / ``remotion`` -> single HTML/Playwright still frame
+      - ``html-motion`` -> single HTML/Playwright still frame
       - ``blender-3d`` / ``composite`` -> Blender 3D stage still
     """
     output_png = Path(output_png)
@@ -36,7 +36,7 @@ def render_scene_keyframe(
 
     if engine == "effectcraft":
         return _render_effectcraft_frame(project, scene, output_png, width=width, height=height)
-    if engine in ("html-motion", "remotion"):
+    if engine == "html-motion":
         return _render_html_motion_frame(project, scene, output_png, width=width, height=height)
 
     # blender-3d (and composite/default) -> Blender 3D stage still

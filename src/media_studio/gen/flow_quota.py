@@ -31,9 +31,19 @@ from pathlib import Path
 DEFAULT_ACCOUNTS_PATH = Path("~/.config/media-studio/flow-accounts.json").expanduser()
 DEFAULT_CREDITS_PATH = Path("~/.local/state/media-studio/flow-credits.json").expanduser()
 DEFAULT_LEDGER_PATH = DEFAULT_CREDITS_PATH.with_suffix(".jsonl")
+DEFAULT_PROFILES_DIR = Path("~/.local/state/media-studio/flow-profiles").expanduser()
 
 DAILY_LIMIT = 60
 MONTHLY_BANK = 1000
+
+
+def default_profile_dir(account_id: str) -> Path:
+    """Return the isolated Chromium profile directory for ``account_id``."""
+
+    safe = "".join(ch if ch.isalnum() or ch in ("-", "_", ".") else "-" for ch in account_id).strip(
+        "-"
+    )
+    return DEFAULT_PROFILES_DIR / (safe or "default")
 
 
 def _now() -> str:
@@ -56,29 +66,55 @@ class FlowAccount:
     email: str
     tier: str
     enabled: bool
-    token: str
+    token: str = ""
+    profile_dir: str = ""
 
 
 class FlowAccountManager:
-    """Loads and filters the Google Flow accounts registry."""
+    """Loads, filters, and persists the Google Flow accounts registry."""
 
     def __init__(self, accounts_path: Path | str | None = None):
         override = os.environ.get("MEDIA_STUDIO_FLOW_ACCOUNTS_PATH")
         self.accounts_path = Path(override or accounts_path or DEFAULT_ACCOUNTS_PATH).expanduser()
 
-    def accounts(self) -> list[FlowAccount]:
-        """Return enabled accounts in registry order."""
+    def raw_entries(self) -> list[dict]:
+        """Return all raw account dicts in registry order (including disabled)."""
+
         if not self.accounts_path.exists():
             return []
         try:
             raw = json.loads(self.accounts_path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             return []
-        if not isinstance(raw, list):
-            return []
+        return [entry for entry in raw if isinstance(entry, dict)] if isinstance(raw, list) else []
+
+    def save_entries(self, entries: list[dict]) -> Path:
+        """Persist raw account dicts with strict owner-only ``0600`` permissions."""
+
+        self.accounts_path.parent.mkdir(parents=True, exist_ok=True)
+        self.accounts_path.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
+        os.chmod(self.accounts_path, 0o600)
+        return self.accounts_path
+
+    def upsert_entry(self, entry: dict) -> Path:
+        """Insert or update an account entry matched by ``id``."""
+
+        entries = self.raw_entries()
+        updated = False
+        for idx, existing in enumerate(entries):
+            if existing.get("id") == entry.get("id"):
+                entries[idx] = entry
+                updated = True
+                break
+        if not updated:
+            entries.append(entry)
+        return self.save_entries(entries)
+
+    def accounts(self) -> list[FlowAccount]:
+        """Return enabled accounts in registry order."""
         accounts: list[FlowAccount] = []
-        for entry in raw:
-            if not isinstance(entry, dict) or not entry.get("enabled", True):
+        for entry in self.raw_entries():
+            if not entry.get("enabled", True):
                 continue
             accounts.append(
                 FlowAccount(
@@ -87,6 +123,7 @@ class FlowAccountManager:
                     tier=str(entry.get("tier", "free")),
                     enabled=bool(entry.get("enabled", True)),
                     token=str(entry.get("token", "")),
+                    profile_dir=str(entry.get("profile_dir", "")),
                 )
             )
         return accounts
@@ -103,7 +140,7 @@ class FlowCreditStore:
         override = os.environ.get("MEDIA_STUDIO_FLOW_CREDITS_PATH")
         self.credits_path = Path(override or credits_path or DEFAULT_CREDITS_PATH).expanduser()
         if ledger_path is None:
-            self.ledger_path = DEFAULT_LEDGER_PATH
+            self.ledger_path = self.credits_path.with_suffix(".jsonl")
         else:
             self.ledger_path = Path(ledger_path).expanduser()
 

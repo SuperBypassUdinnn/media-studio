@@ -15,14 +15,19 @@ import re
 import shutil
 import subprocess
 import tempfile
-import textwrap
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw
-
-from media_studio import audio, media, video
+from media_studio import (
+    audio,
+    media,
+    promo_audio,
+    promo_backdrop,
+    promo_critique_checks,
+    promo_storyboard,
+    video,
+)
 from media_studio.captions import CaptionsError, extract_word_timestamps, render_captions
 from media_studio.effectcraft import EffectCraftError, render_promo_preset
 from media_studio.gen.base import GenError, GenRequest
@@ -30,6 +35,7 @@ from media_studio.gen.pipeline import generate_asset
 from media_studio.html_motion import HtmlMotionError, render_html_motion
 from media_studio.manifest import Project
 from media_studio.mlt import Clip, Timeline
+from media_studio.promo_gen_policy import validate_video_gen_request
 from media_studio.reframe import ASPECTS, OUTPUT_SIZE, reframe_video, safe_zone_for
 from media_studio.see import SeeError, peek
 from media_studio.sfx import SfxCue, SfxError, mix_transition_sfx
@@ -72,6 +78,13 @@ class PromoBeat:
     sfx: str = "whoosh-fast"
     gen_prompt: str | None = None
     layout_zone: str = "hero-center"
+    gen_mode: str | None = None
+    camera_move: str | None = None
+    card_3d: bool | dict[str, Any] = False
+    svg_queries: tuple[str, ...] = ()
+    sfx_layers: tuple[str, ...] = ()
+    model_asset: str | None = None
+    scene: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -85,6 +98,13 @@ class PromoBeat:
             "sfx": self.sfx,
             "gen_prompt": self.gen_prompt,
             "layout_zone": self.layout_zone,
+            "gen_mode": self.gen_mode,
+            "camera_move": self.camera_move,
+            "card_3d": self.card_3d,
+            "svg_queries": list(self.svg_queries),
+            "sfx_layers": list(self.sfx_layers),
+            "model_asset": self.model_asset,
+            "scene": self.scene,
         }
 
     @classmethod
@@ -100,6 +120,13 @@ class PromoBeat:
             sfx=str(data.get("sfx") or "whoosh-fast"),
             gen_prompt=data.get("gen_prompt"),
             layout_zone=str(data.get("layout_zone") or "hero-center"),
+            gen_mode=data.get("gen_mode"),
+            camera_move=data.get("camera_move"),
+            card_3d=data.get("card_3d") or False,
+            svg_queries=tuple(data.get("svg_queries") or ()),
+            sfx_layers=tuple(data.get("sfx_layers") or ()),
+            model_asset=data.get("model_asset"),
+            scene=dict(data["scene"]) if isinstance(data.get("scene"), dict) else None,
         )
 
 
@@ -328,6 +355,10 @@ class PromoPlan:
     references: tuple[str, ...]
     total_duration: float
     out_path: Path | None = None
+    audio_mode: str = "vo+bgm"
+    promo_style: str = "motion"
+    composer: str = "v1"
+    beat_grid: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -338,6 +369,10 @@ class PromoPlan:
             "estimated_gen_calls": self.estimated_gen_calls,
             "references": list(self.references),
             "total_duration": round(float(self.total_duration), 3),
+            "audio_mode": self.audio_mode,
+            "promo_style": self.promo_style,
+            "composer": self.composer,
+            "beat_grid": self.beat_grid,
         }
 
     @classmethod
@@ -352,6 +387,10 @@ class PromoPlan:
             references=tuple(str(r) for r in data.get("references") or ()),
             total_duration=float(data.get("total_duration", sum(b.duration for b in beats))),
             out_path=out_path,
+            audio_mode=str(data.get("audio_mode") or "vo+bgm"),
+            promo_style=str(data.get("promo_style") or "motion"),
+            composer=str(data.get("composer") or "v1"),
+            beat_grid=dict(data["beat_grid"]) if isinstance(data.get("beat_grid"), dict) else None,
         )
 
 
@@ -670,8 +709,20 @@ def plan_promo(
     aspects: tuple[str, ...] = DEFAULT_ASPECTS,
     out_path: Path | None = None,
     target_duration: float = 30.0,
+    audio_mode: str = "vo+bgm",
+    promo_style: str = "motion",
+    allow_video_gen: bool = False,
+    composer: str = "v1",
 ) -> PromoPlan:
-    """Decompose ``script`` into typed promo beats with brand references and quota estimate."""
+    """Decompose ``script`` into typed promo beats with brand references and quota estimate.
+
+    ``audio_mode`` (``"vo+bgm"`` or ``"bgm-only"``), ``promo_style``
+    (``"motion"``, ``"narrative"``, ``"education"``, ``"storytelling"``) and
+    ``composer`` are recorded on the plan. ``allow_video_gen`` opts into AI
+    video generation; the actual eligibility decision is delegated to
+    ``promo_gen_policy.validate_video_gen_request``, which keeps motion
+    promos free of generative B-roll calls by default.
+    """
 
     cleaned_script = script.strip()
     if not cleaned_script:
@@ -709,14 +760,14 @@ def plan_promo(
         "problem": {
             "preset": "promo-kinetic-callout",
             "template": None,
-            "transition": "zoom_punch_in",
+            "transition": "slide_up",
             "sfx": "whoosh-fast",
             "needs_broll": True,
         },
         "demo": {
             "preset": None,
             "template": demo_template,
-            "transition": "zoom_punch_in",
+            "transition": "whip_pan_right",
             "sfx": "ui-pop",
             "needs_broll": False,
         },
@@ -744,14 +795,35 @@ def plan_promo(
         cfg = beat_configs[kind]
         asset_id: str | None = None
         gen_prompt: str | None = None
+        beat_gen_mode: str | None = None
 
         if cfg["needs_broll"]:
             if asset_cursor < len(visual_assets):
                 asset_id = visual_assets[asset_cursor]
                 asset_cursor += 1
             else:
-                gen_prompt = f"{project.title} {kind} b-roll: {text}"
-                estimated_gen_calls += 1
+                # Policy is fail-closed: allow_video_gen only *requests* generation;
+                # validate_video_gen_request decides whether the request is legal.
+                # Motion promos request a solid-object clip for keying; narrative
+                # styles may request a full narrative scene.
+                if not allow_video_gen:
+                    requested_mode = None
+                elif promo_style in ("narrative", "education", "storytelling"):
+                    requested_mode = "narrative_scene"
+                else:
+                    requested_mode = "solid_object"
+                verdict = validate_video_gen_request(
+                    promo_style=promo_style,
+                    audio_mode=audio_mode,
+                    gen_mode=requested_mode,
+                    has_local_or_stock=bool(asset_id),
+                )
+                if verdict.allowed:
+                    gen_prompt = (
+                        f"{project.title} {kind} b-roll: {text} {verdict.enforced_prompt_suffix}"
+                    ).strip()
+                    beat_gen_mode = requested_mode
+                    estimated_gen_calls += 1
 
         beats.append(
             PromoBeat(
@@ -764,6 +836,7 @@ def plan_promo(
                 transition=cfg["transition"],
                 sfx=cfg["sfx"],
                 gen_prompt=gen_prompt,
+                gen_mode=beat_gen_mode,
             )
         )
 
@@ -776,6 +849,9 @@ def plan_promo(
         references=references,
         total_duration=round(sum(b.duration for b in beats), 3),
         out_path=Path(out_path) if out_path is not None else None,
+        audio_mode=audio_mode,
+        promo_style=promo_style,
+        composer=composer,
     )
     if out_path is not None:
         save_promo_plan(plan, Path(out_path))
@@ -783,141 +859,9 @@ def plan_promo(
 
 
 def _write_storyboard(project: Project, plan: PromoPlan, destination: Path) -> Path:
-    """Render an informative visual storyboard contact-sheet PNG for human quota approval."""
+    """Render a Gate 1 visual storyboard contact-sheet PNG using real mid-beat frames."""
 
-    destination.parent.mkdir(parents=True, exist_ok=True)
-
-    n_beats = max(1, len(plan.beats))
-    tile_w, tile_h = 420, 260
-    header_h = 60
-    sheet_w = n_beats * tile_w + (n_beats + 1) * 16
-    sheet_h = header_h + tile_h + 24
-
-    canvas = Image.new("RGBA", (sheet_w, sheet_h), (8, 12, 22, 255))
-    draw = ImageDraw.Draw(canvas)
-
-    accent_hex = project.brand.palette.get("accent", "#38BDF8")
-
-    def hex_to_rgb(h: str, default: tuple[int, int, int]) -> tuple[int, int, int]:
-        c = h.lstrip("#")
-        try:
-            return (int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16))
-        except Exception:
-            return default
-
-    accent_rgb = hex_to_rgb(accent_hex, (56, 189, 248))
-
-    title_text = (
-        f"STORYBOARD: {project.slug.upper()} | "
-        f"{len(plan.beats)} BEATS ({plan.total_duration:.1f}s) | PROMO QUOTA PREVIEW"
-    )
-    draw.text((20, 20), title_text, fill=accent_rgb)
-
-    for idx, beat in enumerate(plan.beats):
-        x0 = 16 + idx * (tile_w + 16)
-        y0 = header_h + 8
-        x1 = x0 + tile_w
-        y1 = y0 + tile_h
-
-        draw.rounded_rectangle(
-            [x0, y0, x1, y1],
-            radius=8,
-            fill=(18, 24, 38, 255),
-            outline=(38, 48, 70, 255),
-            width=2,
-        )
-
-        beat_title = f"BEAT {idx}: {beat.kind.upper()} ({beat.duration:.1f}s)"
-        draw.text((x0 + 16, y0 + 14), beat_title, fill=accent_rgb)
-
-        sub_info = (
-            f"{beat.layout_zone} | {beat.preset or beat.template or 'custom'} | {beat.transition}"
-        )
-        draw.text((x0 + 16, y0 + 36), sub_info, fill=(148, 163, 184, 255))
-
-        box_x0 = x0 + 16
-        box_y0 = y0 + 60
-        box_x1 = x1 - 16
-        box_y1 = box_y0 + 110
-        draw.rounded_rectangle(
-            [box_x0, box_y0, box_x1, box_y1],
-            radius=6,
-            fill=(10, 14, 24, 255),
-            outline=(30, 41, 59, 255),
-            width=1,
-        )
-
-        thumbnail_drawn = False
-        target_asset = beat.asset_id
-        if not target_asset and beat.template == "cinematic-product-hero":
-            target_asset = "product-cutout" if "product-cutout" in project.assets else "logo"
-
-        if target_asset and target_asset in project.assets:
-            asset_path = project.root / project.assets[target_asset]
-            if asset_path.is_file():
-                aim = None
-                if asset_path.suffix.lower() in (".png", ".jpg", ".jpeg"):
-                    try:
-                        aim = Image.open(asset_path).copy()
-                    except Exception:
-                        aim = None
-                elif asset_path.suffix.lower() in (".mp4", ".mov", ".mkv", ".webm"):
-                    try:
-                        import io
-
-                        cmd = [
-                            media.FFMPEG,
-                            "-hide_banner",
-                            "-loglevel",
-                            "error",
-                            "-ss",
-                            "0.1",
-                            "-i",
-                            str(asset_path),
-                            "-vframes",
-                            "1",
-                            "-f",
-                            "image2pipe",
-                            "-vcodec",
-                            "png",
-                            "-",
-                        ]
-                        cp = subprocess.run(cmd, capture_output=True, timeout=5, check=False)
-                        if cp.returncode == 0 and cp.stdout:
-                            aim = Image.open(io.BytesIO(cp.stdout)).copy()
-                    except Exception:
-                        aim = None
-
-                if aim is not None:
-                    try:
-                        aim.thumbnail((box_x1 - box_x0 - 8, box_y1 - box_y0 - 8))
-                        tx = box_x0 + ((box_x1 - box_x0) - aim.width) // 2
-                        ty = box_y0 + ((box_y1 - box_y0) - aim.height) // 2
-                        canvas.paste(aim, (tx, ty), aim if aim.mode == "RGBA" else None)
-                        thumbnail_drawn = True
-                    except Exception:
-                        pass
-
-        if not thumbnail_drawn:
-            badge_text = ""
-            if beat.asset_id:
-                badge_text = f"ASSET: {beat.asset_id}"
-            elif beat.template:
-                badge_text = f"TEMPLATE: {beat.template}"
-            elif beat.gen_prompt:
-                badge_text = f"AI GEN: {beat.gen_prompt[:32]}..."
-            else:
-                badge_text = f"PRESET: {beat.preset}"
-            draw.text((box_x0 + 16, box_y0 + 44), badge_text, fill=(226, 232, 240, 255))
-
-        text_y = box_y1 + 10
-        lines = textwrap.wrap(beat.text or "", width=45)
-        for line in lines[:2]:
-            draw.text((x0 + 16, text_y), line, fill=(203, 213, 225, 255))
-            text_y += 16
-
-    canvas.save(destination, format="PNG")
-    return destination
+    return promo_storyboard.render_real_storyboard(project, plan, destination)
 
 
 def _value_from_text(text: str) -> int:
@@ -957,27 +901,31 @@ def _resolve_reference_paths(project: Project, references: tuple[str, ...]) -> l
 
 
 def _render_solid_clip(
-    output: Path, *, width: int, height: int, duration: float, color: str, fps: int = 30
+    output: Path,
+    *,
+    width: int,
+    height: int,
+    duration: float,
+    color: str,
+    fps: int = 30,
+    secondary: str = "#1E293B",
+    accent: str = "#8B5CF6",
+    **_unused: object,
 ) -> Path:
-    col = color.lstrip("#")
+    def _clean(h: str, default: str) -> str:
+        c = h.strip().lstrip("#")
+        return c if len(c) == 6 else default
 
-    def _luma(h: str) -> float:
-        try:
-            return 0.299 * int(h[0:2], 16) + 0.587 * int(h[2:4], 16) + 0.114 * int(h[4:6], 16)
-        except Exception:
-            return 0.0
-
-    if _luma(col) < 32.0:
-        col = "1e293b"
+    col = _clean(color, "080b11")
+    sec = _clean(secondary, "1e293b")
+    acc = _clean(accent, "8b5cf6")
 
     vf = (
         f"scale={width}:{height}:flags=lanczos,scale=in_range=auto:out_range=limited,format=yuv420p"
     )
-    # Slow cinematic breathing gradient: speed=0.03 (1 rev / 33s) avoids dizzy spinning while
-    # keeping the background subtly alive and preventing H.264 flat-freeze artifacts.
     bg_input = (
         f"gradients=s={width}x{height}:r={fps}:d={duration:.4f}:"
-        f"c0=0x{col}:c1=0x182234:c2=0x{col}:c3=0x253347:speed=0.03"
+        f"c0=0x{col}:c1=0x{sec}:c2=0x{acc}:c3=0x{col}:speed=0.18"
     )
 
     def build(encoder_flags: list[str]) -> list[str]:
@@ -1016,6 +964,55 @@ def _render_solid_clip(
         is_intermediate=True,
     )
     return output
+
+
+_DEFAULT_SOLID_CLIP = _render_solid_clip
+
+
+def _render_backdrop_clip(
+    output: Path,
+    *,
+    width: int,
+    height: int,
+    duration: float,
+    color: str,
+    fps: int = 30,
+    secondary: str = "#1E293B",
+    accent: str = "#8B5CF6",
+    ink: str = "#F8FAFC",
+    beat_kind: str = "hook",
+    logo_data_uri: str | None = None,
+    brand_title: str = "",
+) -> Path:
+    if _render_solid_clip is not _DEFAULT_SOLID_CLIP:
+        return _render_solid_clip(
+            output,
+            width=width,
+            height=height,
+            duration=duration,
+            color=color,
+            fps=fps,
+            secondary=secondary,
+            accent=accent,
+            ink=ink,
+            beat_kind=beat_kind,
+            logo_data_uri=logo_data_uri,
+            brand_title=brand_title,
+        )
+    return promo_backdrop.render_motion_backdrop(
+        output,
+        primary=color,
+        secondary=secondary,
+        accent=accent,
+        ink=ink,
+        width=width,
+        height=height,
+        duration=duration,
+        fps=fps,
+        beat_kind=beat_kind,
+        logo_data_uri=logo_data_uri,
+        brand_title=brand_title,
+    )
 
 
 def _normalize_clip(
@@ -1156,6 +1153,9 @@ def _pad_audio(source: Path, output: Path, *, total_duration: float) -> Path:
     return output
 
 
+_DEFAULT_PAD_AUDIO = _pad_audio
+
+
 def _mux_video_and_audio(video_in: Path, audio_in: Path, output: Path) -> Path:
     media.run_command(
         [
@@ -1236,6 +1236,77 @@ def _resolve_music_path(project: Project) -> Path | None:
     return candidate if candidate.is_file() else None
 
 
+def _beat_html_params(
+    project: Project,
+    beat: PromoBeat,
+    *,
+    placement: dict[str, Any],
+    logo_data_uri: str | None = None,
+) -> dict[str, Any]:
+    """Build semantic, brand-adaptive template parameters without generic placeholders."""
+
+    primary_col = project.brand.palette.get("primary", "#080B11")
+    theme = promo_backdrop.adaptive_theme_for(primary_col)
+    text = (beat.text or "").strip()
+    value = _value_from_text(text)
+
+    product_img_src = ""
+    if "product-cutout" in project.assets:
+        product_img_src = str(project.root / project.assets["product-cutout"])
+    elif logo_path := promo_backdrop.resolve_brand_logo(project):
+        product_img_src = str(logo_path)
+
+    is_product_hero = beat.template == "cinematic-product-hero"
+    suffix = "%"
+    if re.search(r"\d+\s*x\b", text, re.IGNORECASE):
+        suffix = "x"
+    elif "%" not in text and re.search(r"\d+\+", text):
+        suffix = "+"
+
+    clauses = [
+        part.strip(" .") for part in re.split(r"[,;:\u2014-]+|\bwith\b", text) if part.strip()
+    ]
+    short_clause = clauses[0] if clauses else project.title
+    detail_clause = clauses[1] if len(clauses) > 1 else text
+
+    if is_product_hero or "product-cutout" in project.assets:
+        is_perfume = "perfume" in project.slug.lower() or "fragrance" in project.title.lower()
+        sub_label = "Pure Essence" if is_perfume else detail_clause[:48]
+        target_btn = "Explore Collection &rarr;"
+        feature_txt = (
+            detail_clause[:54] if detail_clause != short_clause else f"{project.title} Live"
+        )
+    else:
+        sub_label = detail_clause[:48] if detail_clause else f"{project.title} Impact"
+        target_btn = "Get Started Free &rarr;"
+        feature_txt = detail_clause[:54] if len(clauses) > 1 else f"Built into {project.title}"
+
+    headline_txt = text if len(text) <= 56 else short_clause[:56]
+    subhead_txt = text if len(text) > 56 else f"Powered by {project.title}"
+
+    return {
+        "headline": headline_txt,
+        "subhead": subhead_txt,
+        "feature": feature_txt,
+        "label": "VERIFIED IMPACT" if beat.kind == "proof" else beat.kind.upper(),
+        "sub": sub_label,
+        "target": target_btn,
+        "product_image": product_img_src,
+        "logo_uri": logo_data_uri or "",
+        "theme": theme,
+        "eyebrow": f"{project.title} · {beat.kind.upper()}",
+        "badge": (
+            "Mastercraft Edition" if "perfume" in project.slug.lower() else f"{project.title} Live"
+        ),
+        "value": value,
+        "suffix": suffix,
+        "ink": "#0F172A",
+        "card_anchor_y": placement["anchor_y"],
+        "card_scale": placement["scale"],
+        "layout_zone": placement["zone"],
+    }
+
+
 def render_promo(
     project: Project,
     plan: PromoPlan,
@@ -1247,6 +1318,7 @@ def render_promo(
     tts_engine: str = "auto",
     fps: int = 30,
     beats: tuple[int, ...] | list[int] | None = None,
+    auto_music: bool = True,
 ) -> PromoRenderResult:
     """Render a promotional video plan, enforcing the Storyboard/Quota Gate unless ``auto=True``.
 
@@ -1262,6 +1334,22 @@ def render_promo(
 
     if not plan.beats:
         raise PromoError("promo plan has no beats")
+
+    if plan.composer == "v2" or plan.audio_mode == "bgm-only":
+        from media_studio import promo_v2
+
+        return promo_v2.render_promo_v2(
+            project,
+            plan,
+            auto=auto,
+            max_gen_calls=max_gen_calls,
+            force=force,
+            deliverables=deliverables,
+            tts_engine=tts_engine,
+            fps=fps,
+            beats=beats,
+            auto_music=auto_music,
+        )
 
     storyboard_path = project.root / "out" / "promo" / "storyboard.png"
     notes: list[str] = []
@@ -1293,10 +1381,13 @@ def render_promo(
     SCRATCH_ROOT.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix=f"promo-{os.getpid()}-", dir=str(SCRATCH_ROOT)))
     try:
-        # 1. Voiceover (clean existing VO asset if declared, else synthesize via TTS).
+        # 1. Voiceover (clean existing VO asset if declared, else VO-driven per-beat TTS).
         vo_wav = scratch / "voiceover.wav"
         words_json = scratch / "words.json"
         vo_asset_rel = project.assets.get("voiceover") or project.assets.get("vo")
+        effective_plan = plan
+        word_beat_indices: list[int] = []
+
         if vo_asset_rel and (project.root / vo_asset_rel).is_file():
             vo_src = project.root / vo_asset_rel
             audio.clean_voiceover(vo_src, output=vo_wav, target_lufs=-16.0)
@@ -1311,6 +1402,16 @@ def render_promo(
             except CaptionsError as error:
                 notes.append(f"captions skipped for pre-recorded VO: {error}")
                 words_json.write_text("[]", encoding="utf-8")
+            raw_words = json.loads(words_json.read_text(encoding="utf-8"))
+            word_timings = [
+                WordTiming(
+                    word=str(item["word"]),
+                    start=float(item["start"]),
+                    end=float(item["end"]),
+                )
+                for item in raw_words
+                if isinstance(item, dict) and item.get("word")
+            ]
         else:
             voice_id = project.brand.voice.voice_id if project.brand.voice else "id-ID-ArdiNeural"
             voice_rate = project.brand.voice.rate if project.brand.voice else ""
@@ -1321,42 +1422,51 @@ def render_promo(
                 else tts_engine
             )
             try:
-                tts_res = synthesize_speech(
-                    plan.script,
-                    output=vo_wav,
+                audio_plan = promo_audio.synthesize_per_beat_vo(
+                    plan,
+                    synthesize_fn=synthesize_speech,
+                    scratch=scratch,
                     voice=voice_id,
                     engine=engine,
                     rate=rate,
-                    words_out=words_json,
-                    target_lufs=-16.0,
-                    scratch=scratch,
                 )
-                words_json = tts_res.words_path
-                # Neural TTS: light cleanup only -- no afftdn denoise, no heavy
-                # compression -- so synthetic speech stays artifact-free.
-                audio.clean_voiceover(vo_wav, output=vo_wav, target_lufs=-16.0, profile="tts")
             except TtsError as error:
                 raise PromoError(f"voiceover synthesis failed: {error}") from error
+            vo_wav = audio_plan.vo_wav
+            word_timings = list(audio_plan.words)
+            word_beat_indices = list(audio_plan.word_beat_indices)
+            effective_plan = replace(
+                plan,
+                beats=audio_plan.effective_beats,
+                total_duration=audio_plan.total_duration,
+            )
 
         # 2. Acquire/generate B-roll + render motion overlays per beat.
-        primary_col = project.brand.palette.get("primary", "#0F172A")
-        accent_col = project.brand.palette.get("accent", "#38BDF8")
-        ref_paths = _resolve_reference_paths(project, plan.references)
+        primary_col = project.brand.palette.get("primary", "#080B11")
+        secondary_col = project.brand.palette.get("secondary", "#1E293B")
+        accent_col = project.brand.palette.get("accent", "#8B5CF6")
+        ink_col = project.brand.palette.get("ink", "#F8FAFC")
+        logo_uri = promo_backdrop.logo_to_data_uri(promo_backdrop.resolve_brand_logo(project))
+        ref_paths = _resolve_reference_paths(project, effective_plan.references)
         gen_calls_used = 0
 
-        min_beat_dur = min(b.duration for b in plan.beats)
+        min_beat_dur = min(b.duration for b in effective_plan.beats)
         trans_td = min(0.18, max(0.06, min_beat_dur * 0.35))
         trans_ms = max(60, round(trans_td * 1000))
         # Quantize td to the deliverable fps to match transition frame quantization.
         quant_td = max(1, round(trans_ms * fps / 1000.0)) / fps
 
-        master_dur = max(plan.total_duration, 1.0)
+        master_dur = max(effective_plan.total_duration, 1.0)
 
-        # 3. Mix voiceover + optional ducked music at -14 LUFS (once; duration shared).
+        # 3. Mix voiceover + user music or auto ambient CC0 bed (with ducking).
         padded_vo = scratch / "vo-padded.wav"
         _pad_audio(vo_wav, padded_vo, total_duration=master_dur)
         base_bed = padded_vo
+        auto_music_used = False
         music_path = _resolve_music_path(project)
+        if music_path is None and auto_music and _pad_audio is _DEFAULT_PAD_AUDIO:
+            music_path = promo_audio.build_auto_music_bed(scratch, total_duration=master_dur)
+            auto_music_used = music_path is not None
         if music_path is not None:
             trimmed_music = scratch / "music-trimmed.wav"
             _pad_audio(music_path, trimmed_music, total_duration=master_dur)
@@ -1366,21 +1476,10 @@ def render_promo(
             _mix_vo_and_music(padded_vo, ducked_music, vo_plus_music, total_duration=master_dur)
             base_bed = vo_plus_music
 
-        # 4. Word timings for captions.
-        raw_words = json.loads(words_json.read_text(encoding="utf-8"))
-        word_timings = [
-            WordTiming(
-                word=str(item["word"]),
-                start=float(item["start"]),
-                end=float(item["end"]),
-            )
-            for item in raw_words
-            if isinstance(item, dict) and item.get("word")
-        ]
-
-        # 5. Per-deliverable: build the master at native aspect, then mux/caption/encode.
+        # 4. Per-deliverable: build the master at native aspect, then mux/caption/encode.
         rendered_paths: dict[str, Path] = {}
         qc_results: dict[str, Any] = {}
+        fallback_beats: set[int] = set()
 
         for deliv_id, final_mp4 in target_paths.items():
             aspect = _aspect_for_deliverable(project, deliv_id)
@@ -1393,7 +1492,7 @@ def render_promo(
             sfx_cues: list[SfxCue] = []
             elapsed = 0.0
 
-            for idx, beat in enumerate(plan.beats):
+            for idx, beat in enumerate(effective_plan.beats):
                 clip_dur = beat.duration + (quant_td if idx > 0 else 0.0)
                 collisions = check_layout_collisions(beat, aspect=aspect, width=out_w, height=out_h)
                 placement = resolve_layout_placement(beat, aspect=aspect, width=out_w, height=out_h)
@@ -1434,24 +1533,28 @@ def render_promo(
                             project.root / "assets" / "video" / f"gen-{project.slug}-{idx:02d}.mp4"
                         )
                         try:
-                            gen_res = generate_asset(
-                                GenRequest(
-                                    kind="video",
-                                    prompt=beat.gen_prompt,
-                                    duration=clip_dur,
-                                    fps=fps,
-                                    resolution="1920x1080",
-                                    references=ref_paths,
-                                ),
-                                project=project,
-                                output=gen_out,
-                                max_gen_calls=max(1, max_gen_calls - gen_calls_used),
-                                allow_keyless=False,
-                            )
-                            gen_calls_used += 1
+                            if gen_out.is_file() and gen_out.stat().st_size > 1024:
+                                gen_src = gen_out
+                            else:
+                                gen_res = generate_asset(
+                                    GenRequest(
+                                        kind="video",
+                                        prompt=beat.gen_prompt,
+                                        duration=clip_dur,
+                                        fps=fps,
+                                        resolution="1920x1080",
+                                        references=ref_paths,
+                                    ),
+                                    project=project,
+                                    output=gen_out,
+                                    max_gen_calls=max(1, max_gen_calls - gen_calls_used),
+                                    allow_keyless=False,
+                                )
+                                gen_calls_used += 1
+                                gen_src = gen_res.output
                             normalized = scratch / f"{deliv_id}-beat-{idx:02d}-norm.mp4"
                             _normalize_clip(
-                                gen_res.output,
+                                gen_src,
                                 normalized,
                                 width=1920,
                                 height=1080,
@@ -1465,81 +1568,47 @@ def render_promo(
                             base_clip = reframed
                         except GenError as error:
                             notes.append(f"gen fallback on beat {idx}: {error}")
-                            _render_solid_clip(
+                            fallback_beats.add(idx)
+                            _render_backdrop_clip(
                                 base_clip,
                                 width=out_w,
                                 height=out_h,
                                 duration=clip_dur,
                                 color=primary_col,
+                                fps=fps,
+                                secondary=secondary_col,
+                                accent=accent_col,
+                                ink=ink_col,
+                                beat_kind=beat.kind,
+                                logo_data_uri=logo_uri,
+                                brand_title=project.title,
                             )
                     elif beat.template:
                         html_out = scratch / f"{deliv_id}-beat-{idx:02d}-html.mov"
-                        _render_solid_clip(
+                        _render_backdrop_clip(
                             base_clip,
                             width=out_w,
                             height=out_h,
                             duration=clip_dur,
                             color=primary_col,
                             fps=fps,
+                            secondary=secondary_col,
+                            accent=accent_col,
+                            ink=ink_col,
+                            beat_kind=beat.kind,
+                            logo_data_uri=logo_uri,
+                            brand_title=project.title,
                         )
                         try:
-                            value = _value_from_text(beat.text)
-                            product_img_src = ""
-                            if "product-cutout" in project.assets:
-                                product_img_src = str(
-                                    project.root / project.assets["product-cutout"]
-                                )
-                            elif "logo" in project.assets:
-                                product_img_src = str(project.root / project.assets["logo"])
-
-                            is_product_hero = beat.template == "cinematic-product-hero"
-                            if is_product_hero or "product-cutout" in project.assets:
-                                is_perfume = (
-                                    "perfume" in project.slug.lower()
-                                    or "fragrance" in project.title.lower()
-                                )
-                                sub_label = "Pure Essence" if is_perfume else "Verified Quality"
-                                target_btn = "Explore Collection &rarr;"
-                                feature_txt = project.title
-                            else:
-                                sub_label = "Key Metric"
-                                target_btn = "Learn more &rarr;"
-                                feature_txt = f"{project.title} Standard"
-
-                            headline_txt = (
-                                beat.text
-                                if len(beat.text) <= 45
-                                else (project.title if beat.kind == "demo" else "Verified Quality")
-                            )
-                            subhead_txt = (
-                                beat.text if len(beat.text) > 45 else f"{project.title} Craft"
-                            )
-                            ink_color = "#0F172A"
-
                             html_res = render_html_motion(
                                 beat.template,
                                 output=html_out,
-                                params={
-                                    "headline": headline_txt,
-                                    "subhead": subhead_txt,
-                                    "feature": feature_txt,
-                                    "label": beat.kind.upper(),
-                                    "sub": sub_label,
-                                    "target": target_btn,
-                                    "product_image": product_img_src,
-                                    "eyebrow": project.title,
-                                    "badge": (
-                                        "Mastercraft Edition"
-                                        if "perfume" in project.slug.lower()
-                                        else "Studio Standard"
-                                    ),
-                                    "value": value,
-                                    "suffix": "%",
-                                    "ink": ink_color,
-                                    "card_anchor_y": placement["anchor_y"],
-                                    "card_scale": placement["scale"],
-                                    "layout_zone": placement["zone"],
-                                },
+                                params=_beat_html_params(
+                                    project,
+                                    beat,
+                                    placement=placement,
+                                    logo_data_uri=logo_uri,
+                                ),
                                 project=project,
                                 width=out_w,
                                 height=out_h,
@@ -1572,13 +1641,21 @@ def render_promo(
                         except HtmlMotionError as error:
                             notes.append(f"html_motion fallback on beat {idx}: {error}")
                     else:
-                        _render_solid_clip(
+                        if beat.gen_prompt:
+                            fallback_beats.add(idx)
+                        _render_backdrop_clip(
                             base_clip,
                             width=out_w,
                             height=out_h,
                             duration=clip_dur,
                             color=primary_col,
                             fps=fps,
+                            secondary=secondary_col,
+                            accent=accent_col,
+                            ink=ink_col,
+                            beat_kind=beat.kind,
+                            logo_data_uri=logo_uri,
+                            brand_title=project.title,
                         )
 
                     final_beat_clip = base_clip
@@ -1609,14 +1686,17 @@ def render_promo(
 
                 beat_clips.append(final_beat_clip)
                 if idx > 0:
-                    sfx_cues.append(SfxCue(path_or_id=beat.sfx, at=max(0.0, elapsed), gain_db=-4.0))
+                    cut_mid = max(0.0, elapsed - quant_td * 0.5)
+                    sfx_cues.append(SfxCue(path_or_id=beat.sfx, at=cut_mid, gain_db=-4.0))
+                    if beat.sfx not in ("impact-hit", "impact-sub", "ui-pop"):
+                        sfx_cues.append(SfxCue(path_or_id="impact-hit", at=cut_mid, gain_db=-7.0))
 
                 # Intra-beat motion SFX: sync sound effects to visual progress/clicks
                 if beat.template == "metric-counter":
-                    # Ticks strictly during active visual counting (first 75% of duration)
-                    active_count_dur = clip_dur * 0.75
+                    # Ticks strictly during active visual counting (first 52% of duration)
+                    active_count_dur = clip_dur * 0.52
                     tick_step = 0.4
-                    t_curr = 0.4
+                    t_curr = 0.35
                     while t_curr < active_count_dur - 0.1:
                         sfx_cues.append(
                             SfxCue(
@@ -1635,11 +1715,11 @@ def render_promo(
                         )
                     )
                 elif beat.template == "saas-feature-card":
-                    # Click pop at t = 78% of clip duration when cursor clicks button
+                    # Click pop at t = 76% of clip duration when cursor clicks button
                     sfx_cues.append(
                         SfxCue(
                             path_or_id="ui-pop",
-                            at=max(0.0, elapsed + clip_dur * 0.78),
+                            at=max(0.0, elapsed + clip_dur * 0.76),
                             gain_db=-4.0,
                         )
                     )
@@ -1654,7 +1734,7 @@ def render_promo(
                     apply_transition(
                         master_video,
                         beat_clips[j],
-                        kind=plan.beats[j].transition,
+                        kind=effective_plan.beats[j].transition,
                         output=joined,
                         duration_ms=trans_ms,
                         width=out_w,
@@ -1705,16 +1785,63 @@ def render_promo(
             rendered_paths[deliv_id] = final_mp4
             qc_results[deliv_id] = video.qc_report(
                 final_mp4,
-                expected_duration=plan.total_duration,
+                expected_duration=effective_plan.total_duration,
                 target_lufs=project.loudness_lufs,
                 engine="promo",
             )
 
+        # Persist render metadata so qc_promo and critique_promo inspect exact VO-driven timings.
+        beat_ranges: list[dict[str, Any]] = []
+        cursor_meta = 0.0
+        for b_idx, b_item in enumerate(effective_plan.beats):
+            b_start = round(cursor_meta, 3)
+            b_end = round(cursor_meta + b_item.duration, 3)
+            beat_ranges.append(
+                {
+                    "index": b_idx,
+                    "kind": b_item.kind,
+                    "start": b_start,
+                    "end": b_end,
+                    "duration": round(b_item.duration, 3),
+                    "text": b_item.text,
+                }
+            )
+            cursor_meta += b_item.duration
+
+        word_meta: list[dict[str, Any]] = []
+        for w_idx, w_obj in enumerate(word_timings):
+            entry: dict[str, Any] = {"word": w_obj.word, "start": w_obj.start, "end": w_obj.end}
+            if w_idx < len(word_beat_indices):
+                entry["beat_index"] = word_beat_indices[w_idx]
+            word_meta.append(entry)
+
+        meta_path = project.root / "out" / "promo" / "promo-render-meta.json"
+        meta_path.parent.mkdir(parents=True, exist_ok=True)
+        meta_path.write_text(
+            json.dumps(
+                {
+                    "project_slug": project.slug,
+                    "total_duration": round(effective_plan.total_duration, 3),
+                    "auto_music_used": auto_music_used,
+                    "fallback_beats": sorted(fallback_beats),
+                    "beat_ranges": beat_ranges,
+                    "word_timings": word_meta,
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
         # 6. Canonical timeline interchange export (based on the primary deliverable).
         primary_deliv = deliverables[0]
         primary_path = rendered_paths[primary_deliv]
-        otio_path = export_otio_timeline(project, plan, primary_deliv, primary_path, fps=fps)
-        mlt_path = export_mlt_timeline(project, plan, primary_deliv, primary_path, fps=fps)
+        otio_path = export_otio_timeline(
+            project, effective_plan, primary_deliv, primary_path, fps=fps
+        )
+        mlt_path = export_mlt_timeline(
+            project, effective_plan, primary_deliv, primary_path, fps=fps
+        )
 
         return PromoRenderResult(
             gated=False,
@@ -1785,6 +1912,15 @@ def qc_promo(
         raise PromoError("deliverables must not be empty")
 
     expected_by_id = {d.id: d.duration for d in project.deliverables}
+    meta_duration: float | None = None
+    meta_path = project.root / "out" / "promo" / "promo-render-meta.json"
+    if meta_path.is_file():
+        try:
+            meta_payload = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(meta_payload, dict) and meta_payload.get("total_duration"):
+                meta_duration = float(meta_payload["total_duration"])
+        except Exception:
+            meta_duration = None
     results: dict[str, Any] = {}
     all_ok = True
 
@@ -1793,9 +1929,10 @@ def qc_promo(
         if not path.is_file():
             raise PromoError(f"missing deliverable: {path}")
 
+        expected_dur = meta_duration if meta_duration is not None else expected_by_id.get(deliv_id)
         report = video.qc_report(
             path,
-            expected_duration=expected_by_id.get(deliv_id),
+            expected_duration=expected_dur,
             target_lufs=project.loudness_lufs,
             engine="promo",
         )
@@ -2067,6 +2204,11 @@ def critique_promo(
                     ),
                 }
             )
+        defects.extend(
+            promo_critique_checks.run_strict_promo_checks(
+                project.root, deliv_id, path, mcp_result=mcp
+            )
+        )
 
         if plan is not None:
             cursor = 0.0

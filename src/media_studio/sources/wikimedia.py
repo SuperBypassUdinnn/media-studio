@@ -22,10 +22,15 @@ from .base import (
 )
 
 NAME = "wikimedia"
-KINDS = ("image", "video", "audio")
+KINDS = ("image", "video", "audio", "svg")
 API = "https://commons.wikimedia.org/w/api.php"
 TAGS = re.compile(r"<[^>]+>")
-SEARCH_FILTER = {"image": "filetype:bitmap", "video": "filetype:video", "audio": "filetype:audio"}
+SEARCH_FILTER = {
+    "image": "filetype:bitmap",
+    "video": "filetype:video",
+    "audio": "filetype:audio",
+    "svg": "filetype:drawing",
+}
 
 
 def plain(value: object) -> str:

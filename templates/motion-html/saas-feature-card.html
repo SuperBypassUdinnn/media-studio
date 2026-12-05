@@ -11,47 +11,121 @@
   .card {
     position: absolute; left: 50%; top: 46%;
     transform: translate(-50%, -50%);
-    width: 64vmin; height: 52vmin;
+    width: min(84vw, 80vmin);
+    background: rgba(15, 23, 42, 0.84);
+    border: 1.5px solid rgba(var(--accent-rgb, 139, 92, 246), 0.45);
+    border-radius: 3.2vmin;
+    box-shadow: 0 32px 64px -16px rgba(0, 0, 0, 0.55), 0 0 40px -10px rgba(var(--accent-rgb, 139, 92, 246), 0.28);
+    padding: 4.8vmin;
+    display: flex; flex-direction: column; gap: 2.2vmin;
+    color: #F8FAFC;
+    overflow: hidden;
+  }
+  .card.light {
     background: rgba(255, 255, 255, 0.96);
-    border: 1px solid rgba(var(--accent-rgb, 56, 189, 248), 0.35);
-    border-radius: 2vmin;
-    box-shadow: 0 24px 48px -12px rgba(0, 0, 0, 0.25);
-    padding: 4vmin;
-    display: flex; flex-direction: column; gap: 14px;
+    color: #0F172A;
+    box-shadow: 0 28px 56px -14px rgba(15, 23, 42, 0.22);
   }
-  .eyebrow { font-size: 2.6vmin; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase; color: var(--accent, #38bdf8); }
-  h1 { font-size: clamp(14px, 4vmin, 26px); line-height: 1.15; color: #0f172a; font-weight: 800; }
-  p { font-size: clamp(11px, 2.2vmin, 16px); line-height: 1.5; color: #334155; }
-  .feature { margin-top: 10px; display: flex; align-items: center; gap: 10px; font-size: 2.8vmin; color: #1e293b; }
-  .feature .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent, #38bdf8); flex: 0 0 auto; }
-  /* Action button target with authentic click feedback. */
-  .target { position: relative; display: inline-block; margin-top: 3.6vmin; padding: 2vmin 3.2vmin; border-radius: 2vmin; border: 1px solid rgba(var(--accent-rgb, 56, 189, 248), 0.25); background: rgba(var(--accent-rgb, 56, 189, 248), 0.08); cursor: pointer; transition: transform 0.15s ease, background 0.15s ease; }
-  .target.clicked { transform: scale(0.96); background: rgba(var(--accent-rgb, 56, 189, 248), 0.22); border-color: var(--accent, #38bdf8); }
-  /* Floating cursor click. */
+  .sheen {
+    position: absolute; top: 0; left: -60%; width: 45%; height: 100%;
+    background: linear-gradient(105deg, transparent 0%, rgba(255,255,255,0.08) 50%, transparent 100%);
+    pointer-events: none;
+  }
+  .card.light .sheen {
+    background: linear-gradient(105deg, transparent 0%, rgba(var(--accent-rgb, 56, 189, 248), 0.12) 50%, transparent 100%);
+  }
+  .header-row {
+    display: flex; align-items: center; gap: 1.8vmin;
+  }
+  .brand-logo {
+    width: 4.4vmin; height: 4.4vmin; object-fit: contain; display: none; flex: 0 0 auto;
+  }
+  .eyebrow {
+    font-size: clamp(14px, 2.5vmin, 26px);
+    font-weight: 800; letter-spacing: 0.16em; text-transform: uppercase;
+    color: var(--accent, #8B5CF6);
+  }
+  h1 {
+    font-size: clamp(24px, 4.6vmin, 54px);
+    line-height: 1.14; font-weight: 800; letter-spacing: -0.02em;
+    color: #F8FAFC;
+  }
+  .card.light h1 { color: #0F172A; }
+  p {
+    font-size: clamp(16px, 2.6vmin, 30px);
+    line-height: 1.45; color: #CBD5E1;
+  }
+  .card.light p { color: #334155; }
+  .feature {
+    margin-top: 0.6vmin; display: flex; align-items: center; gap: 1.6vmin;
+    font-size: clamp(16px, 2.7vmin, 30px); font-weight: 600; color: #E2E8F0;
+    padding: 1.6vmin 2.2vmin; border-radius: 1.6vmin;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .card.light .feature {
+    color: #1E293B;
+    background: rgba(15, 23, 42, 0.04);
+    border-color: rgba(15, 23, 42, 0.08);
+  }
+  .feature .dot {
+    width: 1.5vmin; height: 1.5vmin; border-radius: 50%;
+    background: var(--accent, #8B5CF6); flex: 0 0 auto;
+    box-shadow: 0 0 12px var(--accent, #8B5CF6);
+  }
+  .target {
+    position: relative; display: inline-flex; align-items: center; justify-content: center;
+    align-self: flex-start;
+    margin-top: 1.2vmin; padding: 2vmin 3.8vmin; border-radius: 1.8vmin;
+    font-size: clamp(16px, 2.6vmin, 28px); font-weight: 700;
+    color: #F8FAFC;
+    border: 1.5px solid rgba(var(--accent-rgb, 139, 92, 246), 0.55);
+    background: rgba(var(--accent-rgb, 139, 92, 246), 0.18);
+    transition: transform 0.15s ease, background 0.15s ease;
+  }
+  .card.light .target { color: #0F172A; }
+  .target.clicked {
+    transform: scale(0.96);
+    background: var(--accent, #8B5CF6);
+    color: #FFFFFF;
+    border-color: var(--accent, #8B5CF6);
+  }
   .cursor {
-    position: absolute; width: 4.4vmin; height: 4.4vmin;
-    border: 2.5px solid var(--ink, #0f172a); border-radius: 50%;
-    background: rgba(255,255,255,0.9); box-shadow: 0 0 0 0.8vmin rgba(var(--ink-rgb,15,23,42),0.12);
+    position: absolute; width: 4.2vmin; height: 4.2vmin;
+    border: 2.5px solid #0F172A; border-radius: 50%;
+    background: rgba(255, 255, 255, 0.95);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
     pointer-events: none; z-index: 50; transform: translate(-50%, -50%);
+    opacity: 0;
   }
-  .cursor .click { position: absolute; top: 50%; left: 50%; width: 0; height: 0; background: var(--accent, #38bdf8); border-radius: 50%; transform: translate(-50%, -50%); opacity: 0; transition: width 0.12s ease, height 0.12s ease, opacity 0.12s ease; }
-  .cursor .click.active { width: 2.8vmin; height: 2.8vmin; opacity: 0.85; }
+  .cursor .click {
+    position: absolute; top: 50%; left: 50%; width: 0; height: 0;
+    background: var(--accent, #8B5CF6); border-radius: 50%;
+    transform: translate(-50%, -50%); opacity: 0;
+  }
+  .cursor .click.active { width: 2.8vmin; height: 2.8vmin; opacity: 0.9; }
 </style>
 </head>
 <body>
 <div id="root">
-  <div class="card">
-    <div class="eyebrow" id="eyebrow">New feature</div>
-    <h1 id="headline">Headline goes here</h1>
-    <p id="subhead">Subheadline explains the capability in a friendly tone.</p>
-    <div class="feature"><div class="dot"></div><span id="featureText">Real-time collaboration for distributed teams</span></div>
-    <div class="target" id="target">Try it free &rarr;</div>
+  <div class="card" id="card">
+    <div class="sheen" id="sheen"></div>
+    <div class="header-row">
+      <img class="brand-logo" id="brandLogo" alt="logo">
+      <div class="eyebrow" id="eyebrow">Feature Highlight</div>
+    </div>
+    <h1 id="headline">Product Workflow</h1>
+    <p id="subhead">Streamlined execution from intake to release.</p>
+    <div class="feature"><div class="dot"></div><span id="featureText">Live priority signals</span></div>
+    <div class="target" id="target">Explore Workflow &rarr;</div>
   </div>
   <div class="cursor" id="cursor"><div class="click" id="click"></div></div>
 </div>
 <script>
 (function () {
   const root = document.getElementById('root');
+  const card = document.getElementById('card');
+  const sheen = document.getElementById('sheen');
   const target = document.getElementById('target');
   const cursor = document.getElementById('cursor');
   const click = document.getElementById('click');
@@ -59,6 +133,7 @@
   const subhead = document.getElementById('subhead');
   const eyebrow = document.getElementById('eyebrow');
   const featureText = document.getElementById('featureText');
+  const brandLogo = document.getElementById('brandLogo');
 
   function applyParams(params) {
     if (!params) return;
@@ -68,23 +143,28 @@
     if (p('eyebrow')) eyebrow.textContent = p('eyebrow');
     if (p('feature')) featureText.textContent = p('feature');
     if (p('target')) target.innerHTML = p('target');
-    const accent = p('accent', '#38bdf8');
-    const ink = p('ink', '#0f172a');
+    const logoUri = p('logo_uri', '');
+    if (logoUri) {
+      brandLogo.src = logoUri;
+      brandLogo.style.display = 'block';
+    } else {
+      brandLogo.style.display = 'none';
+    }
+    const theme = p('theme', 'dark');
+    card.classList.toggle('light', theme === 'light');
+
+    const accent = p('accent', '#8B5CF6');
+    const ink = p('ink', '#F8FAFC');
     root.style.setProperty('--accent', accent);
     root.style.setProperty('--ink', ink);
     try {
-      const c = accent.slice(1);
+      const c = accent.replace('#', '');
       root.style.setProperty('--accent-rgb', [parseInt(c.substr(0,2),16), parseInt(c.substr(2,2),16), parseInt(c.substr(4,2),16)].join(','));
-    } catch (e) {}
-    try {
-      const c = ink.slice(1);
-      root.style.setProperty('--ink-rgb', [parseInt(c.substr(0,2),16), parseInt(c.substr(2,2),16), parseInt(c.substr(4,2),16)].join(','));
     } catch (e) {}
   }
 
   function easeOutCubic(t) { return 1 - Math.pow(1 - t, 3); }
 
-  // Damped harmonic oscillator spring: 0 -> overshoot past 1 -> settle at 1.
   window.__msSpring = function ({frame, fps = 30, damping = 12, stiffness = 100, mass = 1} = {}) {
     const t = Math.max(0, frame / fps);
     const omegaN = Math.sqrt(stiffness / mass);
@@ -100,31 +180,38 @@
   window.__msSeek = function (timeSec, frameIndex, totalFrames, params) {
     applyParams(params);
     const progress = totalFrames > 1 ? frameIndex / (totalFrames - 1) : 0;
-    const cycle = Math.sin(progress * Math.PI * 2);
-    const ease = easeOutCubic(progress);
     const fps = (params && params.fps) || 30;
-    // Organic card pop-in: scale springs from 0, overshoots, settles at 1.
-    const spring = window.__msSpring({frame: frameIndex, fps, damping: 14, stiffness: 110, mass: 1});
-    const card = document.querySelector('.card');
-    if (card) {
-      const cardScale = params && params.card_scale !== undefined ? Math.max(0.05, params.card_scale) : 1;
-      const cardAnchorY = params && params.card_anchor_y !== undefined ? params.card_anchor_y : 0.46;
-      // Gentle cinematic breathing float (smooth 6px vertical oscillation)
-      const floatY = Math.sin(progress * Math.PI * 4) * 6;
-      card.style.transform = `translate(-50%, calc(-${cardAnchorY * 100}% + ${floatY}px)) scale(${Math.max(0.05, spring * cardScale)})`;
-    }
+
+    const spring = window.__msSpring({frame: frameIndex, fps, damping: 14, stiffness: 115, mass: 1});
+    const cardScale = params && params.card_scale !== undefined ? Math.max(0.05, params.card_scale) : 1;
+    const cardAnchorY = params && params.card_anchor_y !== undefined ? params.card_anchor_y : 0.45;
+    const floatY = Math.sin(progress * Math.PI * 3.5) * 9;
+    const slowScale = 1.0 + progress * 0.035;
+    card.style.transform = `translate(-50%, calc(-${cardAnchorY * 100}% + ${floatY}px)) scale(${Math.max(0.05, spring * cardScale * slowScale)})`;
+
+    sheen.style.left = (-60 + progress * 220) + '%';
 
     const rect = target.getBoundingClientRect();
-    const isClicked = progress > 0.78;
-    target.classList.toggle('clicked', isClicked);
+    const cardRect = card.getBoundingClientRect();
+    const startX = cardRect.right - cardRect.width * 0.14;
+    const startY = cardRect.bottom + 24;
+    const targetX = rect.left + rect.width * 0.5;
+    const targetY = rect.top + rect.height * 0.5;
 
-    // Floating cursor: travels across the card and clicks the target button at the end.
-    const clickSpring = window.__msSpring({frame: frameIndex, fps, damping: 10, stiffness: 90, mass: 1});
-    const cx = 60 + ease * (rect.left + rect.width / 2 - 60);
-    const cy = 120 + ease * (rect.top + rect.height / 2 - 120);
-    cursor.style.left = cx + 'px';
-    cursor.style.top = cy + 'px';
+    if (progress < 0.16 || rect.width <= 0) {
+      cursor.style.opacity = '0';
+    } else {
+      const moveP = Math.min(1, Math.max(0, (progress - 0.16) / 0.58));
+      const ease = easeOutCubic(moveP);
+      cursor.style.opacity = String(Math.min(1, (progress - 0.16) / 0.08));
+      cursor.style.left = (startX + ease * (targetX - startX)) + 'px';
+      cursor.style.top = (startY + ease * (targetY - startY)) + 'px';
+    }
+
+    const isClicked = progress >= 0.76;
+    target.classList.toggle('clicked', isClicked);
     click.classList.toggle('active', isClicked);
+    const clickSpring = isClicked ? window.__msSpring({frame: Math.max(0, frameIndex - Math.round(totalFrames * 0.76)), fps, damping: 10, stiffness: 120, mass: 1}) : 0;
     click.style.transform = `translate(-50%, -50%) scale(${Math.max(0.05, clickSpring)})`;
   };
 })();

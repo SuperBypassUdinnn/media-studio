@@ -63,7 +63,7 @@ def test_render_scene_keyframe_calls_html_motion_for_html_motion_scene(
     tmp_path: Path, monkeypatch
 ) -> None:
     # Verify render_scene_keyframe renders a single HTML/Playwright frame when
-    # scene.engine == "html-motion" or "remotion"
+    # scene.engine == "html-motion"
     calls: list[str] = []
 
     def _fake_html_motion_frame(_project, _scene, output_png, **_kw):

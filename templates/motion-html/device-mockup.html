@@ -9,11 +9,11 @@
   html, body { width: 100%; height: 100%; background: transparent !important; overflow: hidden; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
   #root { width: 100%; height: 100%; position: relative; background: transparent !important; }
   .stage {
-    position: absolute; left: 50%; top: 50%;
-    width: 72vmin; height: 90vmin;
+    position: absolute; left: 50%; top: 44%;
+    width: 68vmin; height: 84vmin;
     transform: translate(-50%, -50%);
+    perspective: 1200px;
   }
-  /* Gentle 3D tilt driven by --tilt (degrees). */
   .device {
     position: relative; width: 100%; height: 100%;
     transform-style: preserve-3d;
@@ -24,42 +24,36 @@
     border-radius: 40px;
     border: 14px solid #1e293b;
     background: #0f172a;
-    box-shadow: 0 40px 80px -20px rgba(0,0,0,0.5);
-  }
-  .bezel::after {
-    content: ""; position: absolute; left: 16px; top: -22px; right: 16px; height: 8px;
-    border-radius: 4px; background: #334155; border: 1px solid #475569;
+    box-shadow: 0 40px 80px -20px rgba(0,0,0,0.55);
   }
   .screen {
     position: absolute; inset: 14px;
     border-radius: 26px;
-    background: #000;
+    background: #0f172a;
     overflow: hidden;
-    mask-image: radial-gradient(circle at center, black 68%, transparent 72%);
-    -webkit-mask-image: radial-gradient(circle at center, black 68%, transparent 72%);
   }
   .screen img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .screen::before {
     content: ""; position: absolute; inset: 0;
-    background: linear-gradient(to bottom, rgba(255,255,255,0.12), transparent 40%, transparent 60%, rgba(0,0,0,0.10));
+    background: linear-gradient(135deg, rgba(255,255,255,0.16), transparent 45%, rgba(0,0,0,0.14));
     pointer-events: none;
   }
   .badge {
     position: absolute; left: 50%; top: 50%;
     transform: translate(-50%, -50%);
-    padding: 8px 16px; border-radius: 999px;
-    background: rgba(255,255,255,0.9); border: 1px solid rgba(0,0,0,0.08);
-    font-size: 12px; font-weight: 700; color: var(--ink, #0f172a);
-    letter-spacing: 0.08em; text-transform: uppercase; box-shadow: 0 8px 20px -6px rgba(0,0,0,0.25);
+    padding: 1.2vmin 2.4vmin; border-radius: 999px;
+    background: rgba(15,23,42,0.88); border: 1px solid rgba(var(--accent-rgb, 139, 92, 246), 0.45);
+    font-size: clamp(12px, 2vmin, 20px); font-weight: 700; color: #F8FAFC;
+    letter-spacing: 0.08em; text-transform: uppercase;
   }
   .caption {
-    position: absolute; left: 50%; top: 106%;
+    position: absolute; left: 50%; top: 84%;
     transform: translateX(-50%);
-    width: 72vmin; text-align: center;
+    width: 82vmin; text-align: center;
   }
-  .caption .eyebrow { font-size: 2.4vmin; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase; color: var(--accent, #38bdf8); }
-  .caption h1 { font-size: clamp(14px, 4.5vmin, 24px); line-height: 1.2; color: var(--ink, #0f172a); font-weight: 800; margin-top: 1.2vmin; }
-  .caption p { font-size: clamp(11px, 2.4vmin, 15px); line-height: 1.5; color: #475569; margin-top: 1.6vmin; }
+  .caption .eyebrow { font-size: clamp(12px, 2.2vmin, 22px); font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase; color: var(--accent, #8B5CF6); }
+  .caption h1 { font-size: clamp(20px, 4vmin, 42px); line-height: 1.2; color: var(--ink, #F8FAFC); font-weight: 800; margin-top: 1vmin; }
+  .caption p { font-size: clamp(14px, 2.3vmin, 24px); line-height: 1.45; color: #CBD5E1; margin-top: 1vmin; }
 </style>
 </head>
 <body>
@@ -68,13 +62,13 @@
     <div class="device" id="device">
       <div class="bezel"></div>
       <div class="screen" id="screen"></div>
-      <div class="badge" id="badge">Staged screenshot</div>
+      <div class="badge" id="badge">Product Preview</div>
     </div>
   </div>
   <div class="caption">
     <div class="eyebrow" id="eyebrow">Product preview</div>
-    <h1 id="headline">Headline goes here</h1>
-    <p id="subhead">Subheadline describes what is shown on the device screen.</p>
+    <h1 id="headline">Live Workspace</h1>
+    <p id="subhead">Interactive view across desktop and mobile.</p>
   </div>
 </div>
 <script>
@@ -93,36 +87,37 @@
     if (p('headline')) headline.textContent = p('headline');
     if (p('subhead')) subhead.textContent = p('subhead');
     if (p('eyebrow')) eyebrow.textContent = p('eyebrow');
-    const accent = p('accent', '#38bdf8');
-    const ink = p('ink', '#0f172a');
+    const accent = p('accent', '#8B5CF6');
+    const ink = p('ink', '#F8FAFC');
     root.style.setProperty('--accent', accent);
     root.style.setProperty('--ink', ink);
-    const uri = p('screenshot', '');
+    try {
+      const c = accent.replace('#', '');
+      root.style.setProperty('--accent-rgb', [parseInt(c.substr(0,2),16), parseInt(c.substr(2,2),16), parseInt(c.substr(4,2),16)].join(','));
+    } catch (e) {}
+    const uri = p('screenshot', '') || p('product_image', '') || p('logo_uri', '');
     if (uri) {
       screen.innerHTML = '<img src="' + escapeHtml(uri) + '" alt="device screen">';
+      badge.style.display = 'none';
+    } else {
+      badge.style.display = 'block';
     }
-    badge.textContent = p('badge', 'Staged screenshot');
+    if (p('badge')) badge.textContent = p('badge');
   }
 
   function escapeHtml(s) {
     return String(s).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":"&#39;"}[ch]));
   }
 
-  function easeInOutCubic(t) {
-    return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-  }
-
   window.__msSeek = function (timeSec, frameIndex, totalFrames, params) {
     applyParams(params);
     const progress = totalFrames > 1 ? frameIndex / (totalFrames - 1) : 0;
-    const ease = easeInOutCubic(progress);
-    // Gentle rocking tilt across the duration.
-    const tiltX = 10 + Math.sin(progress * Math.PI) * 6;
-    const tiltY = -6 + Math.cos(progress * Math.PI) * 4;
+    const tiltX = 10 + Math.sin(progress * Math.PI * 1.5) * 6;
+    const tiltY = -8 + Math.cos(progress * Math.PI * 1.5) * 6;
     device.style.setProperty('--tilt-x', tiltX + 'deg');
     device.style.setProperty('--tilt-y', tiltY + 'deg');
-    // Subtle vertical float.
-    device.style.transform = 'translate(-50%, -50%) rotateX(' + tiltX + 'deg) rotateY(' + tiltY + 'deg) translateY(' + (-Math.sin(progress * Math.PI) * 14) + 'px)';
+    const floatY = -Math.sin(progress * Math.PI * 2) * 12;
+    device.style.transform = `rotateX(${tiltX}deg) rotateY(${tiltY}deg) translateY(${floatY}px)`;
   };
 })();
 </script>

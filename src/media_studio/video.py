@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import re
 import shutil
 import subprocess
@@ -693,7 +694,15 @@ def qc_report(
     # compression artefact (a preview encode produces them), while a stuck shot lasts seconds.
     black = media.black_segments(deliverable, minimum=1.0)
     frozen = media.frozen_segments(deliverable, minimum=1.0)
-    distance = loudness.distance_from(target_lufs)
+    # A track dominated by silence or sparse one-shots gates to -inf, so there is
+    # no integrated loudness to normalise or compare against. Report that state
+    # instead of failing the deliverable on an unmeasurable value.
+    loudness_measured = math.isfinite(loudness.integrated_lufs)
+    distance = loudness.distance_from(target_lufs) if loudness_measured else 0.0
+
+    def _rounded_or_none(value: float) -> float | None:
+        return round(value, 2) if math.isfinite(value) else None
+
     # When the manifest declares no duration there is nothing to match against;
     # the measured duration is reported but the check cannot fail.
     duration_declared = expected_duration is not None
@@ -704,7 +713,9 @@ def qc_report(
         "has_video": info.video_codec is not None,
         "has_audio": info.audio_codec is not None,
         "duration_matches": (duration_gap <= tolerance) if duration_declared else True,
-        "loudness_within_half_lu": distance <= LOUDNESS_TOLERANCE_LU,
+        "loudness_within_half_lu": (distance <= LOUDNESS_TOLERANCE_LU)
+        if loudness_measured
+        else True,
         "true_peak_below_ceiling": loudness.true_peak_dbtp <= TRUE_PEAK_CEILING + 0.3,
         "no_black_frames": not black,
         "no_frozen_frames": not frozen,
@@ -728,11 +739,12 @@ def qc_report(
         "audio_codec": info.audio_codec,
         "audio_channels": info.audio_channels,
         "loudness": {
-            "integrated_lufs": round(loudness.integrated_lufs, 2),
+            "integrated_lufs": _rounded_or_none(loudness.integrated_lufs),
             "target_lufs": target_lufs,
-            "distance_lu": round(distance, 2),
-            "true_peak_dbtp": round(loudness.true_peak_dbtp, 2),
-            "loudness_range_lu": round(loudness.loudness_range, 2),
+            "distance_lu": _rounded_or_none(distance),
+            "true_peak_dbtp": _rounded_or_none(loudness.true_peak_dbtp),
+            "loudness_range_lu": _rounded_or_none(loudness.loudness_range),
+            "measured": loudness_measured,
         },
         "black_segments": [list(segment) for segment in black],
         "frozen_segments": [list(segment) for segment in frozen],

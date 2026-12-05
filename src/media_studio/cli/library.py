@@ -14,6 +14,7 @@ from media_studio.library import (
     register_asset,
     search_assets,
 )
+from media_studio.library_bootstrap import bootstrap_library
 
 from .common import EXIT_FAILURE, EXIT_OK
 
@@ -74,6 +75,24 @@ def register_library_parser(subparsers: argparse._SubParsersAction) -> None:
         help="also delete the physical file from library storage",
     )
     library_forget.set_defaults(func=cmd_library_forget)
+
+    library_bootstrap = library_sub.add_parser(
+        "bootstrap", help="populate the library with SVG, BGM, SFX, and LUT assets"
+    )
+    library_bootstrap.add_argument(
+        "--offline",
+        action="store_true",
+        help="skip online downloads; use bundled/synthesized assets only",
+    )
+    library_bootstrap.add_argument(
+        "--category",
+        action="append",
+        default=[],
+        choices=["svg", "bgm", "sfx", "lut"],
+        metavar="CATEGORY",
+        help="only bootstrap this category (repeatable)",
+    )
+    library_bootstrap.set_defaults(func=cmd_library_bootstrap)
 
 
 def cmd_library_list(args: argparse.Namespace) -> int:
@@ -176,4 +195,24 @@ def cmd_library_forget(args: argparse.Namespace) -> int:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_FAILURE
     print(f"forgot {args.id}")
+    return EXIT_OK
+
+
+def cmd_library_bootstrap(args: argparse.Namespace) -> int:
+    """Populate the library across SVG, BGM, SFX, and LUT categories."""
+
+    try:
+        categories = tuple(args.category) if args.category else ("svg", "bgm", "sfx", "lut")
+        report = bootstrap_library(offline=args.offline, include_categories=categories)
+    except Exception as error:  # pragma: no cover - CLI surface should not crash
+        print(f"error: {error}", file=sys.stderr)
+        return EXIT_FAILURE
+    print(
+        "library bootstrap complete: "
+        f"{report.svg_count} svg, {report.bgm_count} bgm, "
+        f"{report.sfx_count} sfx, {report.lut_count} lut "
+        f"({report.added} added, {report.skipped} skipped)"
+    )
+    for error in report.errors:
+        print(f"warning: {error}", file=sys.stderr)
     return EXIT_OK

@@ -71,6 +71,9 @@ def test_analyze_rhythm_click_track(tmp_path: Path):
     assert len(result["sections"]) >= 1
     for value in result["beats"] + result["energy"] + result["downbeats"]:
         assert type(value) is float
+    assert len(result["beat_details"]) == len(result["beats"])
+    assert all(d["character"] in ("heavy", "mid", "light") for d in result["beat_details"])
+    assert isinstance(result["phrase_boundaries"], list)
 
 
 @NEEDS_LIBROSA

@@ -383,6 +383,19 @@ def deep_checks(
                 version = meta.get("version", "unknown")
                 if cli_path.is_file() and os.access(cli_path, os.X_OK):
                     results.append(CheckResult(f"engine {name}", True, f"v{version} at {cli_path}"))
+                    continue
+                # A pinned install can move or be superseded by a system package.
+                # Fall back to the CLI on PATH instead of failing the whole doctor
+                # run because of a stale pin in the user config.
+                fallback = shutil.which(cli_path.name or f"{name}-cli")
+                if fallback:
+                    results.append(
+                        CheckResult(
+                            f"engine {name}",
+                            True,
+                            f"v{version} (config pin missing, using {fallback})",
+                        )
+                    )
                 else:
                     results.append(
                         CheckResult(f"engine {name}", False, f"pinned binary missing: {cli_path}")

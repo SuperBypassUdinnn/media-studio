@@ -484,6 +484,12 @@ def _compile_spec_to_ecproj(spec_path: Path, ecproj_path: Path) -> None:
             # Comp-space anchor: [x, y] in pixels. Without it EffectCraft centres the layer.
             if params.get("position") is not None:
                 text_params["position"] = [float(v) for v in params["position"]]
+            if params.get("fill") is None and params.get("color") is not None:
+                col_val = params["color"]
+                if not (
+                    isinstance(col_val, str) and col_val.startswith("{") and col_val.endswith("}")
+                ):
+                    text_params["fill"] = col_val
             for optional in (
                 "fill",
                 "font",
@@ -850,18 +856,21 @@ PROMO_MOTION_PRESETS: dict[str, dict[str, Any]] = {
                 "name": "hook-pill",
                 "params": {
                     "color": "{accent}",
-                    "opacity": 0.10,
+                    "opacity": 0.16,
                     "width": 0.92,
                     "height": 0.06,
-                    "position": [0.5, 0.28],
+                    "position": [0.5, 0.65],
                     "keyframes": {
                         "scale": [
-                            {"t": 0.0, "v": 0.5, "ease": "back-out"},
+                            {"t": 0.0, "v": 0.2, "ease": "back-out"},
                             {"t": 0.30, "v": 1.0, "ease": "back-out"},
+                            {"t": 2.80, "v": 1.03, "ease": "linear"},
                         ],
                         "opacity": [
                             {"t": 0.0, "v": 0.0, "ease": "expo-out"},
-                            {"t": 0.10, "v": 0.10, "ease": "expo-out"},
+                            {"t": 0.15, "v": 0.22, "ease": "expo-out"},
+                            {"t": 2.80, "v": 0.22, "ease": "linear"},
+                            {"t": 3.00, "v": 0.0, "ease": "expo-out"},
                         ],
                     },
                 },
@@ -878,9 +887,10 @@ PROMO_MOTION_PRESETS: dict[str, dict[str, Any]] = {
                     "position": [0.5, 0.42],
                     "keyframes": {
                         "scale": [
-                            {"t": 0.0, "v": 1.5, "ease": "back-out"},
-                            {"t": 0.15, "v": 0.96, "ease": "back-out"},
+                            {"t": 0.0, "v": 1.45, "ease": "back-out"},
+                            {"t": 0.15, "v": 0.97, "ease": "back-out"},
                             {"t": 0.35, "v": 1.0, "ease": "back-out"},
+                            {"t": 2.80, "v": 1.04, "ease": "linear"},
                         ],
                         "opacity": [
                             {"t": 0.0, "v": 0.0, "ease": "linear"},
@@ -1110,25 +1120,25 @@ PROMO_MOTION_PRESETS: dict[str, dict[str, Any]] = {
                 "type": "solid",
                 "name": "cta-pill",
                 "params": {
-                    "color": "{primary}",
-                    "opacity": 0.95,
-                    "width": 0.60,
-                    "height": 0.10,
+                    "color": "{accent}",
+                    "opacity": 0.96,
+                    "width": 0.72,
+                    "height": 0.12,
                     "position": [0.5, 0.62],
                     "keyframes": {
                         "scale": [
                             {"t": 0.0, "v": 0.0, "ease": "back-out"},
                             {"t": 0.25, "v": 1.0, "ease": "back-out"},
                             {"t": 0.30, "v": 1.0, "ease": "linear"},
-                            {"t": 0.80, "v": 1.02, "ease": "expo-out"},
+                            {"t": 0.80, "v": 1.03, "ease": "expo-out"},
                             {"t": 1.80, "v": 1.0, "ease": "expo-out"},
-                            {"t": 2.80, "v": 1.02, "ease": "expo-out"},
+                            {"t": 2.80, "v": 1.03, "ease": "expo-out"},
                             {"t": 3.80, "v": 1.0, "ease": "expo-out"},
                         ],
                         "opacity": [
                             {"t": 0.0, "v": 0.0, "ease": "expo-out"},
-                            {"t": 0.25, "v": 0.95, "ease": "expo-out"},
-                            {"t": 3.80, "v": 0.95, "ease": "linear"},
+                            {"t": 0.25, "v": 0.96, "ease": "expo-out"},
+                            {"t": 3.80, "v": 0.96, "ease": "linear"},
                             {"t": 4.00, "v": 0.0, "ease": "expo-out"},
                         ],
                     },

@@ -1,0 +1,11 @@
+{
+  "icons": ["lucide:zap"],
+  "collections": {
+    "lucide": {
+      "name": "Lucide",
+      "license": {
+        "spdx": "MIT"
+      }
+    }
+  }
+}

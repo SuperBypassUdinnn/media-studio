@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import subprocess
 from dataclasses import dataclass
@@ -57,6 +58,17 @@ class Loudness:
         return abs(self.integrated_lufs - target)
 
     def as_loudnorm_arguments(self) -> str:
+        values = (
+            self.integrated_lufs,
+            self.loudness_range,
+            self.true_peak_dbtp,
+            self.threshold,
+            self.offset,
+        )
+        # A silent or near-silent track measures -inf, which ffmpeg rejects as a
+        # loudnorm parameter. Fall back to dynamic single-pass normalization.
+        if not all(math.isfinite(value) for value in values):
+            return "linear=false"
         return (
             f"measured_I={self.integrated_lufs:.2f}:measured_LRA={self.loudness_range:.2f}:"
             f"measured_TP={self.true_peak_dbtp:.2f}:measured_thresh={self.threshold:.2f}:"
