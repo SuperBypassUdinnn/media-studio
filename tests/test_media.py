@@ -1,4 +1,15 @@
-"""Tests for the ffmpeg helpers, exercised against real generated media."""
+"""
+Tests for the ffmpeg helpers, exercised against real generated media.
+
+Purpose:
+    Exercise the module contract end to end with deterministic, offline inputs.
+
+Data & Logic Flow:
+    synthesized inputs -> encode/probe helpers -> measured outputs.
+
+Key Components:
+    - ``encode_with_loudness``, duration probes, and stream maps
+"""
 
 from __future__ import annotations
 

@@ -1,4 +1,15 @@
-"""Unit and integration tests for FilmCraft video pipeline, QC, review, and ducking."""
+"""
+Unit and integration tests for FilmCraft video pipeline, engine-free by default.
+
+Purpose:
+    Exercise the module contract end to end with deterministic, offline inputs.
+
+Data & Logic Flow:
+    project + beats -> FilmCraft project assembly -> export expectations.
+
+Key Components:
+    - fcproj builders, import ordering, and export fallbacks
+"""
 
 from __future__ import annotations
 

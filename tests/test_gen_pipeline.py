@@ -323,23 +323,6 @@ def test_video_image_fallback_leaves_no_temp_png(
     assert not output.with_suffix(".png").exists()
 
 
-def _capture_still_to_motion(monkeypatch) -> dict:
-    captured: dict = {}
-
-    def fake_still_to_motion(still, output, *, duration, fps, resolution, motion):
-        captured["still"] = str(still)
-        captured["output"] = str(output)
-        captured["duration"] = duration
-        captured["fps"] = fps
-        captured["resolution"] = resolution
-        captured["motion"] = motion
-        Path(output).parent.mkdir(parents=True, exist_ok=True)
-        Path(output).write_bytes(FAKE_VIDEO)
-
-    monkeypatch.setattr("media_studio.gen.pipeline._still_to_motion", fake_still_to_motion)
-    return captured
-
-
 def test_still_to_motion_supersamples_with_lanczos(tmp_path, monkeypatch) -> None:
     """_still_to_motion must supersample (scale up -> zoompan -> scale down) with lanczos flags."""
     from media_studio.gen import pipeline

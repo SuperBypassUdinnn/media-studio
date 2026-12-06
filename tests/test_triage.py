@@ -1,6 +1,14 @@
-"""Tests for the triage funnel: reasons, cache, ranking, sheets, and decisions.
+"""
+Tests for the triage funnel: reasons, cache, ranking, selection, and grouping.
 
-The clips are generated here, so every reason is checked against content the test created.
+Purpose:
+    Exercise the module contract end to end with deterministic, offline inputs.
+
+Data & Logic Flow:
+    raw clips -> metric cache -> scored candidates -> storyboard groups.
+
+Key Components:
+    - ``triage_clips`` scoring, caching, and grouping behavior
 """
 
 from __future__ import annotations

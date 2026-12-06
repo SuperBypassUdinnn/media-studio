@@ -179,10 +179,6 @@ def register_gen_parser(subparsers: argparse._SubParsersAction) -> None:
     account_remove_parser.set_defaults(func=cmd_flow_account_remove)
 
 
-def _providers_by_name() -> dict:
-    return {provider.name: provider for provider in default_providers()}
-
-
 def _resolve_project(location: str | None):
     if not location:
         return None

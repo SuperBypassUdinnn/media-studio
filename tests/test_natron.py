@@ -174,7 +174,7 @@ def test_composite_result_ok_property():
     """CompositeResult.ok is False without a valid output/report."""
 
     result = CompositeResult(
-        output=None if False else __import__("pathlib").Path("/tmp/nonexistent.mp4"),
+        output=__import__("pathlib").Path("/tmp/nonexistent.mp4"),
         ntp_path=__import__("pathlib").Path("/tmp/test.ntp"),
         report_path=__import__("pathlib").Path("/tmp/test.json"),
         report={"ok": False},

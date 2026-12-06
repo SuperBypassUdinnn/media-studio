@@ -411,11 +411,6 @@ def _two_blocks_png(path: Path) -> Path:
     return path
 
 
-def _render_source(svg_path: Path, tmp_path: Path, width: int, height: int) -> Path:
-    """Render one SVG at its canvas size via Inkscape."""
-    return render_png(svg_path, tmp_path / "source.png", width=width, height=height)
-
-
 def test_compare_detects_a_missing_shape_and_writes_the_sheet(tmp_path):
     source = _two_blocks_png(tmp_path / "source.png")
     svg = write_svg(

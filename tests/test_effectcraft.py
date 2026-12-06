@@ -452,29 +452,6 @@ def test_new_composition_refuses_existing_without_force(tmp_path):
     assert _load_ecp(again)["layers"]
 
 
-def _fake_run_factory(call_results):
-    """Build a subprocess.run replacement that replays scripted outcomes.
-
-    call_results is a list of (match, response) where match is a predicate over
-    the argv and response is (returncode, stdout, stderr) or a callable(run_args)
-    returning that tuple; a response may also create the output file by listing
-    its path under the special key "create".
-    """
-    import subprocess as _sp
-
-    def fake_run(argv, capture_output=False, text=False, timeout=None):
-        for matcher, (returncode, stdout, stderr, create) in call_results:
-            if matcher(argv):
-                if create is not None:
-                    from pathlib import Path as _P
-
-                    _P(create).write_bytes(b"fake media")
-                return _sp.CompletedProcess(argv, returncode, stdout, stderr)
-        raise AssertionError(f"unexpected subprocess call: {argv}")
-
-    return fake_run
-
-
 def test_render_comp_gpu_fallback_to_cpu(tmp_path, monkeypatch):
     """gpu=auto tries --gpu first, then retries without it (design 5.9)."""
     from media_studio.effectcraft import CompRenderResult, EffectCraftRunner

@@ -26,13 +26,6 @@ WIDTH = 1920
 HEIGHT = 1080
 
 
-def _plate(destination: Path, size: tuple[int, int], mode: str = "RGB") -> Path:
-    Image.new(mode, size, color=(40, 50, 60, 255) if mode == "RGBA" else (40, 50, 60)).save(
-        destination
-    )
-    return destination
-
-
 def test_parallax_motions_available():
     assert "push_in" in PARALLAX_MOTIONS
     assert "pull_out" in PARALLAX_MOTIONS

@@ -52,3 +52,10 @@
 - **Clean Asset Compliance:** All acquired assets carry REUSE SPDX sidecars, SHA-256 deduplication, and `CREDITS.md` attribution (`ledger.py`, `library.py`).
 - **Broadcast Color & Loudness:** Deliverables target `h264`, `yuv420p`, `bt709`, `color_range=tv`, `-14.0 +/- 0.5 LUFS`, `<= -1.5 dBTP`, and `LRA >= 3.0 LU`.
 - **Dual-Gate Quality Verification:** Quantitative `media-mcp` and CIELAB/WCAG gates run alongside 7-axis visual rubric sign-off before delivery (`critique.py`, `promo_qc.py`, `promo_critique_checks.py`).
+
+## 5. Governance & Verification Gates
+
+- **Verification Pipeline (`scripts/verify_pipeline.py`):** one entrypoint for ruff, pytest, the vulture dead-code gate (`whitelist.py` carries documented false positives), the documentation drift gate, TypeScript package checks, and E2E detection. `--fast` gates pre-commit; full mode gates CI with the dead-code findings blocking.
+- **Documentation Drift Gate (`scripts/doc_drift_check.py` + `docs/contracts/doc-contracts.json`):** code paths are contract-mapped to their governing documents (`src/media_studio/**` to this file and `README.md`, `schemas/**` to this file, `scripts/**`/`.githooks/**` to `AGENTS.md`); stale references to removed subsystems (for example the retired Remotion renderer) fail the gate.
+- **Pre-Commit Review Gate (`.githooks/pre-commit` + `.agents/skills/code-review/SKILL.md`):** implementation and technical-contract changes pass the two-axis `code-review` (Standards against `CODING_STANDARDS.md` + `.agents/rules/`, Spec against `.planning/` and `docs/backlog/features/`) before committing.
+- **Agent Governance:** `AGENTS.md` is the canonical contract; `CODING_STANDARDS.md` holds judgement-call standards; `.agents/rules/` and `.agents/skills/` carry domain rules and workflows.

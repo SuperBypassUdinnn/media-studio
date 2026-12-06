@@ -1,4 +1,15 @@
-"""End-to-end tests for `ms assets search` and `ms assets pull`, offline."""
+"""
+End-to-end tests for ``ms assets search`` and ``ms assets pull`` against a temp library.
+
+Purpose:
+    Exercise the module contract end to end with deterministic, offline inputs.
+
+Data & Logic Flow:
+    CLI argv -> search_assets/pull flows -> stdout JSON + staged files.
+
+Key Components:
+    - search pagination, class filters, and pull side effects
+"""
 
 from __future__ import annotations
 
