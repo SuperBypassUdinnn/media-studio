@@ -1,4 +1,15 @@
-"""Tests for the generative pipeline: cascade, motion-from-still, fallback, provenance."""
+"""
+Tests for the generative pipeline: cascade, motion-from-still, fallback, provenance.
+
+Purpose:
+    Exercise the module contract end to end with deterministic, offline inputs.
+
+Data & Logic Flow:
+    Exercise the generative pipeline: cascade, motion-from-still, fallback, provenance..
+
+Key Components:
+    - cascade orchestration, lanczos supersampling, provenance records, fallback paths
+"""
 
 from __future__ import annotations
 

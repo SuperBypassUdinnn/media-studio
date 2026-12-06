@@ -34,7 +34,7 @@ Canonical repository governance contract for OpenCode and Antigravity AI agents.
 - Automated Pipeline Gate: `python3 scripts/verify_pipeline.py --fast` (fast iterations) or `python3 scripts/verify_pipeline.py` (full pre-PR)
 - Backlog Parity Gate: `python3 scripts/sync_backlog_status.py --check`
 - Documentation Drift Gate: `python3 scripts/doc_drift_check.py --check`
-- Dead-Code Gate: `scripts/verify_pipeline.py` scans unused declarations and exports (golangci-lint `unused`, vulture, knip, dart analyzer) - warnings in `--fast`, blocking in full mode
+- Dead-Code Gate: `scripts/verify_pipeline.py` scans unused declarations and exports with vulture (documented false positives live in `whitelist.py`) - warnings in `--fast`, blocking in full mode
 - End-to-End (E2E) Gate: `python3 scripts/verify_pipeline.py` auto-detects and runs project E2E suites (`tests/e2e/`, `playwright.config.*`, `scripts/e2e_test.sh`) in full mode (skipped under `--fast`)
 
 ## Architectural & Behavioral Governance

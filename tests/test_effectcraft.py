@@ -1,4 +1,15 @@
-"""Unit tests for the EffectCraft headless motion graphics path (offline)."""
+"""
+Unit tests for the EffectCraft headless motion graphics path (offline).
+
+Purpose:
+    Exercise the module contract end to end with deterministic, offline inputs.
+
+Data & Logic Flow:
+    Exercise the EffectCraft headless motion graphics path offline..
+
+Key Components:
+    - compile, render_comp with GPU fallback, scene commands, new_composition
+"""
 
 from __future__ import annotations
 

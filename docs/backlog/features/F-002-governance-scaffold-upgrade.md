@@ -32,7 +32,10 @@ audit samples.
 - [x] Documented the governance gates in `docs/ARCHITECTURE.md` section 5.
 - [x] Added architecture headers to the ten test files the audit samples.
 - [x] Removed dead code the gate flagged; whitelisted the false positives
-      with per-group rationale.
+      with per-group rationale. The two-axis review round caught an
+      over-broad removal that had taken out live EDL and aistudio provider
+      tests; that coverage was restored and only the provably dead helpers
+      (`_write_edl`, `FakeAistudioClient`) were removed.
 - [x] `project-scaffold audit .` passes 25/25 with zero warnings.
 
 ## 3. Objective Verification Matrix
@@ -41,4 +44,4 @@ audit samples.
 | `python3 scripts/verify_pipeline.py --fast` | PASS | ruff, pytest smoke, vulture (warn), drift gate |
 | `python3 scripts/verify_pipeline.py` | PASS | full pytest, vulture blocking, drift gate |
 | `python3 scripts/sync_backlog_status.py --check` | PASS | Planning and backlog parity |
-| `project-scaffold audit .` | 25/25 PASS | Zero warnings |
+| `project-scaffold audit .` | 30/30 PASS | Zero warnings after adding `.github/CODEOWNERS` (Tier R) |

@@ -1,4 +1,15 @@
-"""Tests for media_studio.svg_kit: taper and arc geometry kernel."""
+"""
+Tests for media_studio.svg_kit: taper and arc geometry kernel.
+
+Purpose:
+    Exercise the module contract end to end with deterministic, offline inputs.
+
+Data & Logic Flow:
+    Exercise the svg_kit taper and arc geometry kernel..
+
+Key Components:
+    - taper stroke geometry, arc fitting, path normalization, edge cases
+"""
 
 from __future__ import annotations
 

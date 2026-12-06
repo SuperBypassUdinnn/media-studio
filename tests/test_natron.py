@@ -1,4 +1,15 @@
-"""Unit tests for the Natron headless compositing path (offline, no NatronRenderer required)."""
+"""
+Unit tests for the Natron headless compositing path (offline, no NatronRenderer required).
+
+Purpose:
+    Exercise the module contract end to end with deterministic, offline inputs.
+
+Data & Logic Flow:
+    Exercise the Natron headless compositing path offline..
+
+Key Components:
+    - CompositeResult.ok, check_installation, composite argv building
+"""
 
 from __future__ import annotations
 

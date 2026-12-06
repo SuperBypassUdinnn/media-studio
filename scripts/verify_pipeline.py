@@ -14,7 +14,8 @@ Data & Logic Flow:
     mode -> aggregate exit status.
 
 Key Components:
-    run_check, run_dead_code, run_e2e_checks, main
+    run_check, report_dead_code, run_dead_code, run_e2e_checks,
+    main (aggregates per-check results into the exit status)
 """
 
 from __future__ import annotations
@@ -26,11 +27,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-failures = 0
-
 
 def run_check(cmd: list[str], cwd: Path | None = None, name: str = "") -> bool:
-    global failures
+    """Run one check command; return True when it passed or was skipped."""
+
     label = name or " ".join(cmd)
     cwd_str = str(cwd) if cwd else "."
     print(f"[*] Running {label} in {cwd_str}...", flush=True)
@@ -42,7 +42,6 @@ def run_check(cmd: list[str], cwd: Path | None = None, name: str = "") -> bool:
                 print(res.stdout, file=sys.stderr)
             if res.stderr:
                 print(res.stderr, file=sys.stderr)
-            failures += 1
             return False
         else:
             print(f"[PASS] {label}")
@@ -56,45 +55,49 @@ def warn_dead_code_skip(tool: str) -> None:
     print(f"[WARN] {tool} not found; install it to activate the dead-code gate.")
 
 
-def report_dead_code(label: str, findings: list[str], block: bool) -> None:
-    # Report dead-code findings: block (count a failure) in full mode, warn in --fast.
-    global failures
+def report_dead_code(label: str, findings: list[str], block: bool) -> bool:
+    """Report findings; return True when they counted a failure (block mode)."""
+
     if not findings:
         print(f"[PASS] {label}")
-        return
+        return False
     if block:
         print(f"[FAIL] Dead-code findings in {label} (blocking):", file=sys.stderr)
         for line in findings:
             print(line, file=sys.stderr)
-        failures += 1
-    else:
-        print(f"[WARN] Dead-code findings in {label} (warning only in --fast):")
-        for line in findings:
-            print(line)
+        return True
+    print(f"[WARN] Dead-code findings in {label} (warning only in --fast):")
+    for line in findings:
+        print(line)
+    return False
 
 
 def run_dead_code(
     cmd: list[str], cwd: Path | None = None, name: str = "", block: bool = False
-) -> None:
-    # Run a dead-code analyzer; findings block in full mode, warn in --fast.
+) -> bool:
+    """Run a dead-code analyzer; findings block in full mode, warn in --fast."""
+
     label = name or " ".join(cmd)
     print(f"[*] Dead-code scan: {label}...", flush=True)
     try:
         res = subprocess.run(cmd, check=False, cwd=cwd, text=True, capture_output=True)
     except FileNotFoundError:
         warn_dead_code_skip(cmd[0])
-        return
+        return False
     if res.returncode == 0:
         print(f"[PASS] {label}")
-        return
+        return False
     output = (res.stdout or "") + (res.stderr or "")
-    report_dead_code(label, output.splitlines(), block)
+    return report_dead_code(label, output.splitlines(), block)
 
 
-def run_e2e_checks(root: Path, fast: bool) -> None:
+def run_e2e_checks(root: Path, fast: bool) -> int:
+    """Run detected E2E suites; return the number of failed checks."""
+
+    failures = 0
     if fast:
         print("[INFO] Fast mode: skipping E2E suite.")
-        return
+        return failures
     skip_parts = {
         ".git",
         "node_modules",
@@ -126,11 +129,12 @@ def run_e2e_checks(root: Path, fast: bool) -> None:
         label = "e2e pytest"
         if pkg_root != root:
             label = f"e2e pytest ({pkg_root})"
-        run_check(
+        if not run_check(
             [sys.executable, "-m", "pytest", "tests/e2e", "-q"],
             cwd=pkg_root,
             name=label,
-        )
+        ):
+            failures += 1
         ran = True
 
     pw_configs = sorted(
@@ -148,16 +152,19 @@ def run_e2e_checks(root: Path, fast: bool) -> None:
         label = "e2e playwright"
         if pkg_root != root:
             label = f"e2e playwright ({pkg_root})"
-        run_check(["npx", "playwright", "test"], cwd=pkg_root, name=label)
+        if not run_check(["npx", "playwright", "test"], cwd=pkg_root, name=label):
+            failures += 1
         ran = True
 
     e2e_script = root / "scripts" / "e2e_test.sh"
     if e2e_script.is_file():
-        run_check(["bash", "scripts/e2e_test.sh"], cwd=root, name="e2e script")
+        if not run_check(["bash", "scripts/e2e_test.sh"], cwd=root, name="e2e script"):
+            failures += 1
         ran = True
 
     if not ran:
         print("[INFO] No E2E suite detected; skipping.")
+    return failures
 
 
 def main() -> int:
@@ -168,13 +175,18 @@ def main() -> int:
     parser.add_argument("--skip-vuln", action="store_true", help="Skip vulnerability scanning")
     args = parser.parse_args()
     fast_mode = args.fast
+    failures = 0
 
     # Python checks
     py_exec = sys.executable
-    run_check([py_exec, "-m", "ruff", "check", "src", "tests", "scripts"], name="ruff check")
-    run_check(
+    if not run_check(
+        [py_exec, "-m", "ruff", "check", "src", "tests", "scripts"], name="ruff check"
+    ):
+        failures += 1
+    if not run_check(
         [py_exec, "-m", "ruff", "format", "--check", "src", "tests", "scripts"], name="ruff format"
-    )
+    ):
+        failures += 1
 
     if fast_mode:
         pytest_cmd = [
@@ -198,12 +210,13 @@ def main() -> int:
             pytest_cmd.extend(["-n", "auto"])
         except ImportError:
             pass
-    run_check(pytest_cmd, name="pytest")
+    if not run_check(pytest_cmd, name="pytest"):
+        failures += 1
 
     # Dead-code gate (vulture). whitelist.py carries the documented false
     # positives: serialized dataclass fields, module config constants, public
     # API surface, pytest fixtures, and signature-mirror stubs.
-    run_dead_code(
+    if run_dead_code(
         [
             py_exec,
             "-m",
@@ -217,12 +230,14 @@ def main() -> int:
         ],
         name="vulture dead-code",
         block=not fast_mode,
-    )
+    ):
+        failures += 1
 
     # Documentation consistency gate
     doc_check = Path("scripts/doc_drift_check.py")
     if doc_check.exists():
-        run_check([py_exec, str(doc_check), "--check"], name="doc drift check")
+        if not run_check([py_exec, str(doc_check), "--check"], name="doc drift check"):
+            failures += 1
     else:
         print("[WARN] scripts/doc_drift_check.py not found. Skipping documentation drift gate.")
 
@@ -240,13 +255,19 @@ def main() -> int:
             pkg_data = {}
         scripts = pkg_data.get("scripts", {})
         runner = "bun" if shutil.which("bun") else "npm"
-        if not fast_mode and "test" in scripts:
-            run_check([runner, "test"], cwd=workdir, name=f"npm test ({workdir})")
-        if "lint" in scripts:
-            run_check([runner, "run", "lint"], cwd=workdir, name=f"npm lint ({workdir})")
+        if (
+            not fast_mode
+            and "test" in scripts
+            and not run_check([runner, "test"], cwd=workdir, name=f"npm test ({workdir})")
+        ):
+            failures += 1
+        if "lint" in scripts and not run_check(
+            [runner, "run", "lint"], cwd=workdir, name=f"npm lint ({workdir})"
+        ):
+            failures += 1
 
     # End-to-end verification gate
-    run_e2e_checks(Path("."), fast_mode)
+    failures += run_e2e_checks(Path("."), fast_mode)
 
     if failures > 0:
         print(f"\nVerification FAILED with {failures} error(s).", file=sys.stderr)

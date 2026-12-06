@@ -1,8 +1,18 @@
-"""Tests for the 2.5D multi-plane parallax compositor engine.
+"""
+Tests for the 2.5D multi-plane parallax compositor engine.
 
 These run the real ffmpeg toolchain on small generated plates, so they prove the
 compositor rather than mocking it. Resolution is kept small and durations short
 to keep the suite fast.
+
+Purpose:
+    Exercise the module contract end to end with deterministic, offline inputs.
+
+Data & Logic Flow:
+    Exercise the 2.5D multi-plane parallax compositor engine..
+
+Key Components:
+    - layer extraction, depth weighting, render argv, output composition
 """
 
 from __future__ import annotations

@@ -1,12 +1,25 @@
-"""Tests for generative provider adapters with mocked HTTP / SDK transports."""
+"""
+Tests for generative provider adapters with mocked HTTP / SDK transports.
+
+Purpose:
+    Exercise the module contract end to end with deterministic, offline inputs.
+
+Data & Logic Flow:
+    Exercise the generative provider adapters over mocked HTTP and SDK transports..
+
+Key Components:
+    - aistudio, huggingface, keyless, and plugin availability plus 429 quota handling
+"""
 
 from __future__ import annotations
 
 from pathlib import Path
 
+import httpx
 import pytest
 
 from media_studio.gen.base import ProviderQuotaError, ProviderUnavailable
+from media_studio.gen.providers.aistudio import AistudioProvider
 from media_studio.gen.providers.huggingface import HuggingFaceProvider
 from media_studio.gen.providers.keyless import KeylessProvider
 from media_studio.gen.providers.plugins import (
@@ -18,6 +31,115 @@ from media_studio.gen.providers.plugins import (
 
 FAKE_IMAGE_BYTES = b"fake-image-payload"
 FAKE_KEY = "fake-key-1234567890abcdef"
+
+
+class FakeAistudioImages:
+    def __init__(self, payload: bytes = FAKE_IMAGE_BYTES):
+        self.image_bytes = payload
+
+
+class FakeAistudioResponse:
+    def __init__(self, payload: bytes = FAKE_IMAGE_BYTES, captured=None):
+        self.images = [FakeAistudioImages(payload)]
+        self.captured = captured
+
+
+class FakeAistudioModels:
+    def __init__(self, payload: bytes = FAKE_IMAGE_BYTES, captured=None):
+        self.payload = payload
+        self.captured = captured
+
+    def generate_images(self, model, prompt, config):
+        if self.captured is not None:
+            self.captured.append((model, prompt, config))
+        return FakeAistudioResponse(self.payload, self.captured)
+
+
+def _make_aistudio(
+    monkeypatch, payload: bytes = FAKE_IMAGE_BYTES, key=FAKE_KEY, captured: list | None = None
+):
+    if captured is None:
+        captured = []
+
+    class FakeClient:
+        def __init__(self, api_key):
+            self.api_key = api_key
+            self.models = FakeAistudioModels(payload, captured)
+
+    monkeypatch.setattr(
+        "media_studio.gen.providers.aistudio.key_for",
+        lambda name: key if name == "GEMINI_API_KEY" else None,
+    )
+    monkeypatch.setattr("media_studio.gen.providers.aistudio.genai.Client", FakeClient)
+    return AistudioProvider(), captured
+
+
+def test_aistudio_available_with_key_and_not_without(monkeypatch) -> None:
+    provider, _ = _make_aistudio(monkeypatch, key=FAKE_KEY)
+    assert provider.available() is True
+
+    no_key, _ = _make_aistudio(monkeypatch, key=None)
+    assert no_key.available() is False
+
+
+def test_aistudio_generates_image_and_video() -> None:
+    provider = AistudioProvider(api_key=FAKE_KEY)
+    assert provider.generates("image") is True
+    assert provider.generates("video") is True
+
+
+def test_aistudio_image_writes_bytes_and_attaches_references(tmp_path, monkeypatch) -> None:
+    captured: list = []
+    provider, _ = _make_aistudio(monkeypatch, captured=captured)
+    output = tmp_path / "out.png"
+
+    result = provider.generate_image(
+        "a cinematic product shot",
+        output=output,
+        size="1024x1024",
+        seed=7,
+        references=["ref1.png", "ref2.png"],
+    )
+
+    assert output.read_bytes() == FAKE_IMAGE_BYTES
+    assert result.model == "imagen-3.0-generate-002"
+    assert result.seed == 7
+    assert result.references == ("ref1.png", "ref2.png")
+    assert captured and captured[0][1] == "a cinematic product shot"
+    assert "reference_images" in captured[0][2]
+    assert captured[0][2]["reference_images"] == ["ref1.png", "ref2.png"]
+
+
+def test_aistudio_image_without_references(monkeypatch, tmp_path) -> None:
+    captured: list = []
+    provider, _ = _make_aistudio(monkeypatch, captured=captured)
+    output = tmp_path / "out.png"
+    provider.generate_image("prompt", output=output, size="512x512", seed=None, references=[])
+    assert captured and "reference_images" not in captured[0][2]
+
+
+def test_aistudio_429_raises_provider_quota_error(monkeypatch) -> None:
+    class BadModels:
+        def generate_images(self, model, prompt, config):
+            error = httpx.HTTPStatusError(
+                "rate limited", request=httpx.Request("POST", "x"), response=httpx.Response(429)
+            )
+            error.response.headers = {"Retry-After": "60"}
+            raise error
+
+    class BadClient:
+        models = BadModels()
+
+    monkeypatch.setattr("media_studio.gen.providers.aistudio.key_for", lambda name: FAKE_KEY)
+    monkeypatch.setattr(
+        "media_studio.gen.providers.aistudio.genai.Client", lambda api_key: BadClient()
+    )
+    provider = AistudioProvider()
+    with pytest.raises(ProviderQuotaError) as exc_info:
+        provider.generate_image(
+            "prompt", output=Path("/tmp/x.png"), size="512x512", seed=None, references=[]
+        )
+    assert exc_info.value.retry_after == 60
 
 
 class FakeHfResponse:
