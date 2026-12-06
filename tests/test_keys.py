@@ -1,4 +1,15 @@
-"""Tests for credential loading, which must never leak a value."""
+"""
+Tests for credential loading, which must never leak a value or hit the network.
+
+Purpose:
+    Exercise the module contract end to end with deterministic, offline inputs.
+
+Data & Logic Flow:
+    env/files -> key resolution order -> available()/masked errors.
+
+Key Components:
+    - ``key_for`` precedence and redaction guarantees
+"""
 
 from __future__ import annotations
 

@@ -15,3 +15,7 @@ description: Standard development workflow for media-studio engineering tasks. C
 
 ## 3. CodeGraph Synchronization
 - Execute `codegraph sync` after adding or modifying symbols so codebase intelligence stays fresh.
+
+## 4. Review Gate Before Commit
+- Before committing implementation changes or technical contract documents, run the two-axis `code-review` check (`.agents/skills/code-review/SKILL.md`): **Standards** against `CODING_STANDARDS.md` + `.agents/rules/`, and **Spec** against `.planning/`, `docs/backlog/features/`, or the originating issue.
+- Resolve every blocking finding and verify `python3 scripts/verify_pipeline.py` passes before committing. Lightweight prose documentation remains review-free.

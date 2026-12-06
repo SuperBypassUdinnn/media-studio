@@ -1,4 +1,15 @@
-"""Unit tests for the Natron headless compositing path (offline, no NatronRenderer required)."""
+"""
+Unit tests for the Natron headless compositing path (offline, no NatronRenderer required).
+
+Purpose:
+    Exercise the module contract end to end with deterministic, offline inputs.
+
+Data & Logic Flow:
+    Exercise the Natron headless compositing path offline..
+
+Key Components:
+    - CompositeResult.ok, check_installation, composite argv building
+"""
 
 from __future__ import annotations
 
@@ -174,7 +185,7 @@ def test_composite_result_ok_property():
     """CompositeResult.ok is False without a valid output/report."""
 
     result = CompositeResult(
-        output=None if False else __import__("pathlib").Path("/tmp/nonexistent.mp4"),
+        output=__import__("pathlib").Path("/tmp/nonexistent.mp4"),
         ntp_path=__import__("pathlib").Path("/tmp/test.ntp"),
         report_path=__import__("pathlib").Path("/tmp/test.json"),
         report={"ok": False},

@@ -1,4 +1,15 @@
-"""Tests for MLT authoring: the XML shape and the audio level curves."""
+"""
+Tests for MLT authoring: the XML shape and the audio levels.
+
+Purpose:
+    Exercise the module contract end to end with deterministic, offline inputs.
+
+Data & Logic Flow:
+    timeline doc -> MLT XML producer/consumer entries -> rendered levels.
+
+Key Components:
+    - track ordering, fade envelopes, and XML escaping
+"""
 
 from __future__ import annotations
 

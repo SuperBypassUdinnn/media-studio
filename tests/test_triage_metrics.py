@@ -1,7 +1,14 @@
-"""Tests for the triage metrics: exposure, edges, motion, hashing, shake, and cuts.
+"""
+Tests for the triage metrics: exposure, edges, motion, hard cuts, and audio energy.
 
-Every metric is measured on generated media, so the numbers are checked against content the test
-itself created rather than against a recorded fixture.
+Purpose:
+    Exercise the module contract end to end with deterministic, offline inputs.
+
+Data & Logic Flow:
+    synthesized frames/audio -> metric extractors -> per-second series.
+
+Key Components:
+    - individual metric functions and their value ranges
 """
 
 from __future__ import annotations

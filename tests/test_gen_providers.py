@@ -1,4 +1,15 @@
-"""Tests for generative provider adapters with mocked HTTP / SDK transports."""
+"""
+Tests for generative provider adapters with mocked HTTP / SDK transports.
+
+Purpose:
+    Exercise the module contract end to end with deterministic, offline inputs.
+
+Data & Logic Flow:
+    Exercise the generative provider adapters over mocked HTTP and SDK transports..
+
+Key Components:
+    - aistudio, huggingface, keyless, and plugin availability plus 429 quota handling
+"""
 
 from __future__ import annotations
 
@@ -42,12 +53,6 @@ class FakeAistudioModels:
         if self.captured is not None:
             self.captured.append((model, prompt, config))
         return FakeAistudioResponse(self.payload, self.captured)
-
-
-class FakeAistudioClient:
-    def __init__(self, api_key, payload: bytes = FAKE_IMAGE_BYTES, captured=None):
-        self.api_key = api_key
-        self.models = FakeAistudioModels(payload, captured)
 
 
 def _make_aistudio(

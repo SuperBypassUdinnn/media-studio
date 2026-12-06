@@ -1,4 +1,15 @@
-"""Unit tests for the TripoSR image-to-3D path (offline, no triposr required)."""
+"""
+Unit tests for the TripoSR image-to-3D path (offline, no GPU required).
+
+Purpose:
+    Exercise the module contract end to end with deterministic, offline inputs.
+
+Data & Logic Flow:
+    image + settings -> subprocess argv -> mesh artifacts.
+
+Key Components:
+    - argv construction, error surfacing, and output plumbing
+"""
 
 from __future__ import annotations
 

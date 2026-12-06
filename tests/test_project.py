@@ -1,4 +1,15 @@
-"""Tests for project scaffolding."""
+"""
+Tests for project scaffolding.
+
+Purpose:
+    Exercise the module contract end to end with deterministic, offline inputs.
+
+Data & Logic Flow:
+    manifest load/save round-trips, defaults, and validation refusals.
+
+Key Components:
+    - ``load_project`` / ``save_project`` / ``Project`` defaults
+"""
 
 from __future__ import annotations
 

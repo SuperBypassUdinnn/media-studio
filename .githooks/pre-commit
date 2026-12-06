@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pre-commit - Run automated quality verification before committing
+# pre-commit - Run automated quality and documentation-drift verification before committing
 set -euo pipefail
 
 echo "[*] Running pre-commit verification pipeline..."

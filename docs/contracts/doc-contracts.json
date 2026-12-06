@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "version": 1,
+  "description": "Mapping between code modules and the documentation that governs them for drift detection.",
+  "contracts": [
+    {
+      "id": "architecture",
+      "name": "Architecture & Domain Boundaries",
+      "codePaths": [
+        "src/media_studio/**"
+      ],
+      "docPaths": [
+        "docs/ARCHITECTURE.md",
+        "README.md"
+      ],
+      "prohibitedStaleReferences": [
+        "renderers/remotion",
+        "media_studio/remotion.py"
+      ]
+    },
+    {
+      "id": "schemas",
+      "name": "Promo Plan & Scene Graph Contracts",
+      "codePaths": [
+        "schemas/**"
+      ],
+      "docPaths": [
+        "docs/ARCHITECTURE.md"
+      ],
+      "prohibitedStaleReferences": []
+    },
+    {
+      "id": "automation",
+      "name": "Automation & Agent Governance",
+      "codePaths": [
+        "scripts/**",
+        ".githooks/**"
+      ],
+      "docPaths": [
+        "AGENTS.md"
+      ],
+      "prohibitedStaleReferences": []
+    }
+  ]
+}

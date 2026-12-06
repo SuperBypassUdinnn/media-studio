@@ -1,8 +1,18 @@
-"""Tests for media_studio.edl: EDL cut-plan tool.
+"""
+Tests for media_studio.edl: EDL cut-plan tool.
 
 Unit tests cover EDL schema round-tripping, generate_edl with mocked probe,
 and malformed JSON / in_ms > out_ms validation. The slow E2E group renders
 real 1920x1080 testsrc2 clips through ffmpeg.
+
+Purpose:
+    Exercise the module contract end to end with deterministic, offline inputs.
+
+Data & Logic Flow:
+    Exercise the EDL cut-plan contract end to end with deterministic fixtures..
+
+Key Components:
+    - version check, save/load round-trip, scene-aware generation, render, preview, CLI sync/cuts
 """
 
 from __future__ import annotations
@@ -59,10 +69,6 @@ def _make_clip(path: Path, *, size: str = "1920x1080", duration: int = 1) -> Pat
         check=True,
     )
     return path
-
-
-def _write_edl(path: Path, doc: EdlDocument) -> None:
-    path.write_text(json.dumps(doc.__dict__, indent=2))
 
 
 class TestEdlVersion:

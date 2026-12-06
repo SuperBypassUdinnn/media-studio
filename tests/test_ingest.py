@@ -1,4 +1,15 @@
-"""Tests for media_studio.ingest: Resolve-safe transcoding decisions and execution."""
+"""
+Tests for media_studio.ingest: Resolve-safe transcoding defaults and hashing.
+
+Purpose:
+    Exercise the module contract end to end with deterministic, offline inputs.
+
+Data & Logic Flow:
+    source media -> transcode/copy decisions -> DNxHR/proxy artifacts.
+
+Key Components:
+    - codec detection, transcode argv, and sidecar hashes
+"""
 
 from __future__ import annotations
 
