@@ -38,7 +38,7 @@
 2. **Promo v2 Orchestrator (`promo_v2.py`, `promo_v2_filmcraft.py`, `promo_types.py`, `promo_planner.py`, `promo_schema.py`):**
    - Validates plans against `schemas/promo-plan-v2.schema.json`.
    - Executes Gate 1 storyboard framing (`1:1` canonical scaling via `promo_storyboard.py`).
-   - Compiles EffectCraft `advanced3D` scenes and `continuous_world` multi-beat compositions (`effectcraft_scene.py`, `effectcraft_scene_helpers.py`, `effectcraft_scene_world.py`) with per-beat SHA-256 caching, bounded concurrency, `.ecproj` persistence, and single-pass FilmCraft BT.709 export.
+   - Compiles EffectCraft `advanced3D` scenes and `continuous_world` multi-beat compositions (`effectcraft_scene.py`, `effectcraft_scene_helpers.py`, `effectcraft_scene_world.py`) with per-beat SHA-256 caching, bounded concurrency, `.ecproj` persistence, and single-pass FilmCraft BT.709 export. `continuous_world` keeps `prop.addKey` keyframes in layer-local beat seconds while shifting only `layer.timing` by `+t_offset`, bridges beats through a single shared `__WorldCam` camera whose position/poi keys span `0..total_duration`, and cross-tweens a shared `__stage_bg` opacity at beat seams alongside `portal_wipe`.
 3. **3D & Design Pipelines (`stage_3d.py`, `stage_3d_devices.py`, `svg_paths.py`, `svg_compose.py`, `svg_export.py`, `svg_trace.py`):**
    - Parametric Blender device rigs (`curved-phone-ui`, `glass-laptop-slab`, `refractive-lens-orbs`) with `IOR = 1.48` glass and UI screen texture binding.
    - Modular SVG geometry, composition, Inkscape export, and two-stage raster tracing.

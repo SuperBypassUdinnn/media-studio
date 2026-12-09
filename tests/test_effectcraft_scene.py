@@ -474,3 +474,49 @@ def test_continuous_world_disambiguates_imported_cards_and_preserves_sub_beat_ti
     assert len(card1_timings) == 1
     assert card1_timings[0]["start"] == pytest.approx(2.35)
     assert card1_timings[0]["out"] == pytest.approx(4.5)
+
+
+def test_continuous_world_keeps_layer_local_key_times_with_start_offset(tmp_path: Path) -> None:
+    from media_studio import effectcraft_scene_world
+
+    s0 = {
+        "stage": {"background": "#071410"},
+        "layers": [
+            {
+                "type": "text",
+                "name": "A",
+                "text": "ONE",
+                "animate": {"pos": {"start": [0.4, 0.5, 0], "end": [0.5, 0.5, 0]}},
+            }
+        ],
+    }
+    s1 = {
+        "stage": {"background": "#F4F7F4"},
+        "layers": [
+            {
+                "type": "text",
+                "name": "B",
+                "text": "TWO",
+                "animate": {"pos": {"start": [0.3, 0.5, 0], "end": [0.5, 0.5, 0]}},
+            }
+        ],
+    }
+    cmds = effectcraft_scene_world.build_continuous_world_commands(
+        [(s0, 2.0, "portal_wipe"), (s1, 2.0, "portal_wipe")],
+        width=1920,
+        height=1080,
+        fps=30.0,
+        scratch=tmp_path,
+    )
+    b1_keys = [
+        c
+        for c in cmds
+        if c["id"] == "prop.addKey" and str(c["params"].get("layer", "")).startswith("w01_")
+    ]
+    assert b1_keys and all(float(c["params"]["time"]) <= 2.0 for c in b1_keys)
+    timings = [
+        c
+        for c in cmds
+        if c["id"] == "layer.timing" and "w01_B" in (c["params"].get("layers") or [])
+    ]
+    assert timings and timings[0]["params"]["start"] == pytest.approx(2.0)
