@@ -31,7 +31,7 @@ Canonical repository governance contract for OpenCode and Antigravity AI agents.
 ## Verification Defaults
 
 - Backend/Scripts (Python): `pytest -q`, `ruff check .`, `ruff format --check .`
-- Automated Pipeline Gate: `python3 scripts/verify_pipeline.py --fast` (fast iterations) or `python3 scripts/verify_pipeline.py` (full pre-PR)
+- Automated Pipeline Gate: `python3 scripts/verify_pipeline.py --fast` (fast iterations) or `python3 scripts/verify_pipeline.py` (full pre-PR). The pre-commit hook forwards staged files (`--fast --staged <paths>`): docs-only commits skip pytest and vulture, fast mode deselects the slow SFX bundle smoke test (still covered in full mode and CI), and vulture is scoped to staged Python files.
 - Backlog Parity Gate: `python3 scripts/sync_backlog_status.py --check`
 - Documentation Drift Gate: `python3 scripts/doc_drift_check.py --check`
 - Dead-Code Gate: `scripts/verify_pipeline.py` scans unused declarations and exports with vulture (documented false positives live in `whitelist.py`) - warnings in `--fast`, blocking in full mode

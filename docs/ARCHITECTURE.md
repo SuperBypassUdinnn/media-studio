@@ -65,7 +65,7 @@
 
 ## 5. Governance & Verification Gates
 
-- **Verification Pipeline (`scripts/verify_pipeline.py`):** one entrypoint for ruff, pytest, the vulture dead-code gate (`whitelist.py` carries documented false positives), the documentation drift gate, TypeScript package checks, and E2E detection. `--fast` gates pre-commit; full mode gates CI with the dead-code findings blocking.
+- **Verification Pipeline (`scripts/verify_pipeline.py`):** one entrypoint for ruff, pytest, the vulture dead-code gate (`whitelist.py` carries documented false positives), the documentation drift gate, TypeScript package checks, and E2E detection. `--fast` gates pre-commit; the hook forwards staged files so docs-only commits skip pytest and vulture, fast mode deselects the slow SFX bundle smoke test and scopes vulture to staged Python files; full mode gates CI with the dead-code findings blocking.
 - **Documentation Drift Gate (`scripts/doc_drift_check.py` + `docs/contracts/doc-contracts.json`):** code paths are contract-mapped to their governing documents (`src/media_studio/**` to this file and `README.md`, `schemas/**` to this file, `scripts/**`/`.githooks/**` to `AGENTS.md`); stale references to removed subsystems (for example the retired Remotion renderer) fail the gate.
 - **Pre-Commit Review Gate (`.githooks/pre-commit` + `.agents/skills/code-review/SKILL.md`):** implementation and technical-contract changes pass the two-axis `code-review` (Standards against `CODING_STANDARDS.md` + `.agents/rules/`, Spec against `.planning/` and `docs/backlog/features/`) before committing.
 - **Agent Governance:** `AGENTS.md` is the canonical contract; `CODING_STANDARDS.md` holds judgement-call standards; `.agents/rules/` and `.agents/skills/` carry domain rules and workflows.
