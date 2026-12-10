@@ -19,9 +19,13 @@ SHA256 dedupe, licence policy, and budget aborts; plus asset search (`ms assets 
 ranking and `ms assets pull` to stage a chosen candidate. Sources are keyless first (Met Museum,
 Wikimedia Commons, Internet Archive) with keyed providers on top (Pixabay, Freesound); a keyed
 provider without a key is reported as skipped, not failed. Credentials are read from the
-environment and then `~/.config/opencode/secrets.env`, always masked. The video path is in as well: `ms video render` authors MLT XML, renders it with `melt`, encodes
-with a two-pass `loudnorm` onto the project's loudness target, derives music ducking from the
-voice track, and writes an `ffprobe`-measured QC report plus a contact sheet. A downloaded preset pack staged through the ledger, and the phase 3 `scr2026` baseline, remain open.
+environment and then `~/.config/opencode/secrets.env`, always masked.
+
+The video path is Promo v2: `ms promo plan|render|qc|critique` assembles dual-aspect deliverables
+through the Craft Suite (`EffectCraft 0.26.0+` 3D SVG extrusion, `FilmCraft 0.21.0+` single-pass
+BT.709 / `-14 LUFS`, `SoundCraft 0.21.0+` multitrack DAW), writes `promo-render-meta.json` with the
+real `audio_engine` and `render_path`, and runs ffprobe QC plus a contact sheet. Legacy MLT XML
+(`melt`, Kdenlive handoff) and Promo v1 remain isolated under `src/media_studio/legacy/`.
 
 ## What it provides
 

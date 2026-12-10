@@ -315,17 +315,26 @@ def validate_vision_rubric(
                 }
             )
 
-    if not data.get("passed", False):
+    if not evaluate_vision_critique(data):
         defects.append(
             {
                 "category": "vision-rubric",
                 "severity": "error",
-                "defect": "Vision critique report marked passed=false",
+                "defect": "Vision critique report not marked passed",
                 "corrective_action": "Resolve all listed visual defects in vision critique report",
             }
         )
 
     return defects
+
+
+def evaluate_vision_critique(data: dict[str, Any]) -> bool:
+    """Return True when a vision critique payload signals a pass.
+
+    Accepts either the canonical ``"passed"`` key or, as a fallback, the ``"ok"`` key so both
+    payload shapes documented in the multimodal-critic-gate skill are treated identically.
+    """
+    return bool(data["passed"] if "passed" in data else data.get("ok", False))
 
 
 def critique_project(

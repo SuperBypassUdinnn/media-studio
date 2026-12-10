@@ -3,8 +3,10 @@
   "collections": {
     "lucide": {
       "name": "Lucide",
+      "author": {"name": "Iconify Collective"},
       "license": {
-        "spdx": "MIT"
+        "spdx": "MIT",
+        "url": "https://icon-sets.iconify.design/lucide/license.html"
       }
     }
   }

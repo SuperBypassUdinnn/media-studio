@@ -13,6 +13,7 @@ import yaml
 
 from media_studio import promo_critique_checks
 from media_studio.cli import main
+from media_studio.critique import VISION_RUBRIC_AXES, evaluate_vision_critique
 from media_studio.manifest import Project, load_project
 from media_studio.promo import (
     PromoBeat,
@@ -40,6 +41,14 @@ NEEDS_RENDER_ENGINES = pytest.mark.skipif(
     ),
     reason="full promo render needs filmcraft-cli and effectcraft-cli",
 )
+
+
+def test_evaluate_vision_critique_accepts_ok_without_passed() -> None:
+    scores = {axis: 4 for axis in VISION_RUBRIC_AXES}
+    assert evaluate_vision_critique({"ok": True, "scores": scores}) is True
+    assert evaluate_vision_critique({"passed": True, "scores": scores}) is True
+    assert evaluate_vision_critique({"ok": False, "scores": scores}) is False
+    assert evaluate_vision_critique({}) is False
 
 
 def _make_v2_project(tmp_path: Path, slug: str = "v2-demo") -> Path:

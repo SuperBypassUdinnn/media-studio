@@ -380,6 +380,68 @@ def test_cli_promo_critique_out_writes_json_report(tmp_path: Path) -> None:
     assert payload["summary"]["critique_passed"] is True
 
 
+def test_cli_promo_critique_json_prints_valid_json(tmp_path: Path) -> None:
+    project = _make_project(tmp_path)
+    _write_deliverables(project, compliant=True)
+    plan = _plan(project)
+    from media_studio.promo import save_promo_plan
+
+    save_promo_plan(plan, project / "out" / "promo" / "promo-plan.json")
+    out_path = tmp_path / "critique.json"
+
+    import io
+    from contextlib import redirect_stdout
+
+    buffer = io.StringIO()
+    with redirect_stdout(buffer):
+        rc = main(
+            [
+                "promo",
+                "critique",
+                str(project),
+                "--json",
+                "--out",
+                str(out_path),
+            ]
+        )
+    assert rc == 0
+    stdout_payload = json.loads(buffer.getvalue())
+    assert set(stdout_payload) == {"project", "ok", "defects", "summary"}
+    assert stdout_payload["ok"] is True
+    assert out_path.is_file()
+    file_payload = json.loads(out_path.read_text(encoding="utf-8"))
+    assert set(file_payload) == {"project", "ok", "defects", "summary"}
+
+
+def test_cli_promo_qc_json_out_writes_valid_json(tmp_path: Path) -> None:
+    project = _make_project(tmp_path)
+    _write_deliverables(project, compliant=True)
+
+    import io
+    from contextlib import redirect_stdout
+
+    buffer = io.StringIO()
+    with redirect_stdout(buffer):
+        rc = main(
+            [
+                "promo",
+                "qc",
+                str(project),
+                "--no-media-mcp",
+                "--json",
+                "--out",
+                str(tmp_path / "qc.json"),
+            ]
+        )
+    assert rc in (0, 1)
+    stdout_payload = json.loads(buffer.getvalue())
+    assert "deliverables" in stdout_payload
+    assert "project" in stdout_payload
+    out_path = tmp_path / "qc.json"
+    assert out_path.is_file()
+    json.loads(out_path.read_text(encoding="utf-8"))
+
+
 def test_cli_promo_critique_deliverables_limits_scope(tmp_path: Path) -> None:
     project = _make_project(tmp_path)
     _encode_mp4(project / "out" / "video" / "reel-9x16.mp4", 1080, 1920, 2.0)
