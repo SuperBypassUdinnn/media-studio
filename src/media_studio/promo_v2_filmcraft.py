@@ -272,8 +272,13 @@ def export_promo_v2_fcproj(
     target_lufs: float = -14.0,
     fps: float | None = None,
     runner: FilmCraftRunner | None = None,
-) -> Path:
-    """Export FilmCraft project to h264 MP4 with specified loudness and BT.709 tags."""
+) -> tuple[Path, str]:
+    """Export FilmCraft project to h264 MP4 with specified loudness and BT.709 tags.
+
+    Returns ``(output_mp4, render_path)`` where ``render_path`` is ``"gpu"`` or
+    ``"cpu"`` from ``FilmCraftRunner.export``, preserving the real render path
+    for telemetry propagation.
+    """
 
     runner = runner or FilmCraftRunner()
     output_mp4 = output_mp4.resolve()
@@ -289,4 +294,4 @@ def export_promo_v2_fcproj(
     if not res.ok or not output_mp4.is_file():
         err = res.stderr or res.stdout or f"exit code {res.returncode}"
         raise FilmCraftError(f"FilmCraft export failed for {fcproj_path}: {err}")
-    return output_mp4
+    return output_mp4, res.render_path

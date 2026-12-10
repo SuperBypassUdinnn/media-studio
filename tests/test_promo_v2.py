@@ -1243,7 +1243,10 @@ def test_render_promo_v2_caches_custom_scene_and_persists_ecproj_and_qc_telemetr
     )
     monkeypatch.setattr(
         "media_studio.promo_v2.export_promo_v2_fcproj",
-        lambda _fc, out_mp4, **_kw: Path(out_mp4).write_bytes(b"h264-bt709-mp4") or Path(out_mp4),
+        lambda _fc, out_mp4, **_kw: (
+            Path(out_mp4).write_bytes(b"h264-bt709-mp4") or Path(out_mp4),
+            "gpu",
+        ),
     )
     monkeypatch.setattr(
         "media_studio.promo_v2._needs_bt709_reencode",
@@ -1574,3 +1577,275 @@ def test_storyboard_and_scene_enrichment_for_figcraft_and_vectorcraft(
     )
     rendered = render_real_storyboard(project, plan, sb_out)
     assert rendered.is_file() and rendered.stat().st_size > 1000
+
+
+def _write_fake_mp4(output: Path) -> None:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=320x240:d=1.0",
+            str(output),
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+
+def test_soundcraft_master_mounts_on_a2_with_audio_engine_soundcraft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A valid non-silent SoundCraft master rides on A2 and audio_engine="soundcraft"."""
+
+    root = _make_v2_project(tmp_path)
+    project = load_project(root)
+    plan = PromoPlan(
+        project_slug=project.slug,
+        aspects=("16:9",),
+        script="Hook. CTA.",
+        beats=(
+            PromoBeat(
+                kind="hook",
+                text="Hook",
+                duration=2.0,
+                scene={"stage": {"background": "#0B1020"}, "layers": []},
+            ),
+            PromoBeat(
+                kind="cta",
+                text="CTA",
+                duration=2.0,
+                scene={"stage": {"background": "#1E293B"}, "layers": []},
+            ),
+        ),
+        estimated_gen_calls=0,
+        references=(),
+        total_duration=4.0,
+        audio_mode="bgm-only",
+        composer="v2",
+        continuous_world=True,
+        snap_to_music=False,
+    )
+
+    master_wav = root / "out" / "promo" / "media" / "audio-soundcraft-master.wav"
+    master_wav.parent.mkdir(parents=True, exist_ok=True)
+    master_wav.write_bytes(b"RIFF....soundcraft-master")
+
+    seen: dict[str, object] = {}
+
+    def _fake_bounce(
+        spec,
+        *,
+        session_path=None,
+        master_wav_path=None,
+        stems_dir=None,
+        adapter=None,
+        fallback_master=None,
+    ):
+        seen["session_path"] = session_path
+        seen["stems_dir"] = stems_dir
+        seen["fallback_master"] = fallback_master
+        return master_wav_path, "soundcraft"
+
+    def _fake_world(specs, output, **_kw):
+        Path(output).parent.mkdir(parents=True, exist_ok=True)
+        Path(output).write_bytes(b"fake-world-mp4")
+        return Path(output)
+
+    def _fake_build_fcproj(_slug, out_fc, beat_media, audio_path, **_kw):
+        Path(out_fc).parent.mkdir(parents=True, exist_ok=True)
+        Path(out_fc).write_text("{}", encoding="utf-8")
+        seen["audio_path"] = audio_path
+        seen["vo_path"] = _kw.get("vo_path")
+        seen["sfx_path"] = _kw.get("sfx_path")
+        return Path(out_fc)
+
+    def _fake_export(_fc, out_mp4, **_kw):
+        _write_fake_mp4(Path(out_mp4))
+        return Path(out_mp4), "gpu"
+
+    monkeypatch.setattr("media_studio.promo_audio_stems.bounce_soundcraft_master", _fake_bounce)
+    monkeypatch.setattr("media_studio.effectcraft_scene_world.render_continuous_world", _fake_world)
+    monkeypatch.setattr("media_studio.promo_v2.build_promo_v2_fcproj", _fake_build_fcproj)
+    monkeypatch.setattr("media_studio.promo_v2.export_promo_v2_fcproj", _fake_export)
+    monkeypatch.setattr("media_studio.promo_v2._needs_bt709_reencode", lambda _p: False)
+    monkeypatch.setattr(
+        "media_studio.video.qc_report", lambda *_a, **_k: {"ok": True, "checks": {}}
+    )
+
+    res = render_promo_v2(
+        project, plan, auto=True, force=True, deliverables=("master-16x9",), fps=30
+    )
+    assert res.gated is False
+    assert seen["audio_path"] == master_wav
+    assert seen["vo_path"] is None
+    assert seen["sfx_path"] is None
+    meta = json.loads((root / "out" / "promo" / "promo-render-meta.json").read_text())
+    assert meta["audio_engine"] == "soundcraft"
+    assert meta["render_path"] == "gpu"
+
+
+def test_soundcraft_failure_falls_back_to_ffmpeg_with_audio_engine_ffmpeg(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A SoundCraft failure falls back to ffmpeg stems with audio_engine="ffmpeg"."""
+
+    root = _make_v2_project(tmp_path)
+    project = load_project(root)
+    plan = PromoPlan(
+        project_slug=project.slug,
+        aspects=("16:9",),
+        script="Hook. CTA.",
+        beats=(
+            PromoBeat(
+                kind="hook",
+                text="Hook",
+                duration=2.0,
+                scene={"stage": {"background": "#0B1020"}, "layers": []},
+            ),
+            PromoBeat(
+                kind="cta",
+                text="CTA",
+                duration=2.0,
+                scene={"stage": {"background": "#1E293B"}, "layers": []},
+            ),
+        ),
+        estimated_gen_calls=0,
+        references=(),
+        total_duration=4.0,
+        audio_mode="bgm-only",
+        composer="v2",
+        continuous_world=True,
+        snap_to_music=False,
+    )
+
+    import media_studio.soundcraft as soundcraft_mod
+
+    def _raise_bounce(*_a, **_k):
+        raise soundcraft_mod.SoundCraftError("bounce failed")
+
+    seen: dict[str, object] = {}
+
+    def _fake_world(specs, output, **_kw):
+        Path(output).parent.mkdir(parents=True, exist_ok=True)
+        Path(output).write_bytes(b"fake-world-mp4")
+        return Path(output)
+
+    def _fake_build_fcproj(_slug, out_fc, beat_media, audio_path, **_kw):
+        Path(out_fc).parent.mkdir(parents=True, exist_ok=True)
+        Path(out_fc).write_text("{}", encoding="utf-8")
+        seen["audio_path"] = audio_path
+        seen["vo_path"] = _kw.get("vo_path")
+        seen["sfx_path"] = _kw.get("sfx_path")
+        return Path(out_fc)
+
+    def _fake_export(_fc, out_mp4, **_kw):
+        _write_fake_mp4(Path(out_mp4))
+        return Path(out_mp4), "cpu"
+
+    monkeypatch.setattr("media_studio.promo_audio_stems.bounce_soundcraft_master", _raise_bounce)
+    monkeypatch.setattr("media_studio.effectcraft_scene_world.render_continuous_world", _fake_world)
+    monkeypatch.setattr("media_studio.promo_v2.build_promo_v2_fcproj", _fake_build_fcproj)
+    monkeypatch.setattr("media_studio.promo_v2.export_promo_v2_fcproj", _fake_export)
+    monkeypatch.setattr("media_studio.promo_v2._needs_bt709_reencode", lambda _p: False)
+    monkeypatch.setattr(
+        "media_studio.video.qc_report", lambda *_a, **_k: {"ok": True, "checks": {}}
+    )
+
+    res = render_promo_v2(
+        project, plan, auto=True, force=True, deliverables=("master-16x9",), fps=30
+    )
+    assert res.gated is False
+    assert seen["vo_path"] is None
+    assert seen["sfx_path"] is not None
+    assert seen["audio_path"] is not None and seen["audio_path"].name == "audio-bgm.wav"
+    meta = json.loads((root / "out" / "promo" / "promo-render-meta.json").read_text())
+    assert meta["audio_engine"] == "ffmpeg"
+    assert meta["render_path"] == "cpu"
+
+
+def test_render_path_propagates_into_qc_report_and_meta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The render_path from export_promo_v2_fcproj reaches qc_report and promo-render-meta.json."""
+
+    root = _make_v2_project(tmp_path)
+    project = load_project(root)
+    plan = PromoPlan(
+        project_slug=project.slug,
+        aspects=("16:9",),
+        script="Hook. CTA.",
+        beats=(
+            PromoBeat(
+                kind="hook",
+                text="Hook",
+                duration=2.0,
+                scene={"stage": {"background": "#0B1020"}, "layers": []},
+            ),
+            PromoBeat(
+                kind="cta",
+                text="CTA",
+                duration=2.0,
+                scene={"stage": {"background": "#1E293B"}, "layers": []},
+            ),
+        ),
+        estimated_gen_calls=0,
+        references=(),
+        total_duration=4.0,
+        audio_mode="bgm-only",
+        composer="v2",
+        continuous_world=True,
+        snap_to_music=False,
+    )
+
+    seen_qc: dict[str, object] = {}
+
+    def _fake_world(specs, output, **_kw):
+        Path(output).parent.mkdir(parents=True, exist_ok=True)
+        Path(output).write_bytes(b"fake-world-mp4")
+        return Path(output)
+
+    def _fake_build_fcproj(_slug, out_fc, beat_media, audio_path, **_kw):
+        Path(out_fc).parent.mkdir(parents=True, exist_ok=True)
+        Path(out_fc).write_text("{}", encoding="utf-8")
+        return Path(out_fc)
+
+    def _fake_export(_fc, out_mp4, **_kw):
+        _write_fake_mp4(Path(out_mp4))
+        return Path(out_mp4), "cpu"
+
+    def _fake_qc(
+        _deliv,
+        *,
+        expected_duration=None,
+        target_lufs=None,
+        engine=None,
+        render_path=None,
+        **_k,
+    ):
+        seen_qc["render_path"] = render_path
+        return {"ok": True, "checks": {}, "render_path": render_path}
+
+    monkeypatch.setattr(
+        "media_studio.promo_audio_stems.bounce_soundcraft_master",
+        lambda *a, **k: (None, "ffmpeg"),
+    )
+    monkeypatch.setattr("media_studio.effectcraft_scene_world.render_continuous_world", _fake_world)
+    monkeypatch.setattr("media_studio.promo_v2.build_promo_v2_fcproj", _fake_build_fcproj)
+    monkeypatch.setattr("media_studio.promo_v2.export_promo_v2_fcproj", _fake_export)
+    monkeypatch.setattr("media_studio.promo_v2._needs_bt709_reencode", lambda _p: False)
+    monkeypatch.setattr("media_studio.video.qc_report", _fake_qc)
+
+    res = render_promo_v2(
+        project, plan, auto=True, force=True, deliverables=("master-16x9",), fps=30
+    )
+    assert res.gated is False
+    assert seen_qc["render_path"] == "cpu"
+    meta = json.loads((root / "out" / "promo" / "promo-render-meta.json").read_text())
+    assert meta["render_path"] == "cpu"
