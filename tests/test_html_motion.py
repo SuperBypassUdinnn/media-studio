@@ -225,8 +225,14 @@ def test_render_html_motion_keeps_mp4_when_opaque(tmp_path: Path, _mock_ffmpeg) 
     assert result.output.suffix == ".mp4"
 
 
-def test_render_html_motion_cleans_temp_dir_in_finally(tmp_path: Path, _mock_ffmpeg) -> None:
-    """The scratch dir under /tmp/opencode/html-motion-<pid> is removed in finally."""
+def test_render_html_motion_cleans_temp_dir_in_finally(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _mock_ffmpeg
+) -> None:
+    """The scratch dir under ``SCRATCH_ROOT`` is removed in ``finally`` (xdist-safe)."""
+
+    scratch_root = tmp_path / "html-scratch"
+    scratch_root.mkdir()
+    monkeypatch.setattr(html_motion, "SCRATCH_ROOT", scratch_root)
 
     page = _fake_page()
     with mock.patch(
@@ -237,9 +243,7 @@ def test_render_html_motion_cleans_temp_dir_in_finally(tmp_path: Path, _mock_ffm
             output=tmp_path / "out.mov",
             project=_make_project(tmp_path),
         )
-    leftover = (
-        list(Path("/tmp/opencode").glob("html-motion-*")) if Path("/tmp/opencode").is_dir() else []
-    )
+    leftover = list(scratch_root.glob("html-motion-*"))
     assert not leftover, f"scratch dirs left behind: {leftover}"
 
 
