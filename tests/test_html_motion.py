@@ -321,6 +321,34 @@ def test_html_motion_fps_is_threaded_from_params(tmp_path: Path, _mock_ffmpeg) -
     assert seen["params"]["fps"] == 60
 
 
+def test_encode_frames_transparent_emits_prores_4444_argv(tmp_path: Path) -> None:
+    """_encode_frames(transparent=True) must invoke ffmpeg with the ProRes 4444 alpha contract."""
+    captured: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        captured.append(list(cmd))
+        return subprocess.CompletedProcess(args=cmd, returncode=0)
+
+    with mock.patch.object(html_motion.subprocess, "run", side_effect=fake_run):
+        html_motion._encode_frames(
+            scratch=tmp_path,
+            output=tmp_path / "out.mov",
+            total_frames=5,
+            fps=10.0,
+            width=320,
+            height=240,
+            transparent=True,
+        )
+
+    assert captured, "ffmpeg was not invoked"
+    argv = captured[0]
+    assert "-c:v" in argv and "prores_ks" in argv
+    assert "-profile:v" in argv and "4444" in argv
+    assert "-pix_fmt" in argv and "yuva444p10le" in argv
+    assert "-vendor" in argv and "apl0" in argv
+    assert "png" not in argv and "rgba" not in argv
+
+
 # ---------------------------------------------------------------------------
 # Slow E2E test: real Chromium + FFmpeg, alpha pinned
 # ---------------------------------------------------------------------------
@@ -398,8 +426,12 @@ def test_e2e_saas_feature_card_preserves_alpha(tmp_path: Path) -> None:
 
     info = _ffprobe_json(result.output)
     stream = _video_stream(info)
-    assert stream["codec_name"] in ("png", "prores")
-    assert stream["pix_fmt"] in ("rgba", "yuva444p10le", "yuva444p12le"), stream["pix_fmt"]
+    assert stream["codec_name"] == "prores", stream["codec_name"]
+    # prores_ks 4444 + alpha: ffmpeg derives the pixel format bit depth from the
+    # profile, not from the encoder input pix_fmt (-pix_fmt yuva444p10le requested
+    # may materialize as yuva444p12le on newer ffmpeg), so accept both alpha
+    # ProRes pixel formats; never rgba or yuv420p.
+    assert stream["pix_fmt"] in ("yuva444p10le", "yuva444p12le"), stream["pix_fmt"]
 
     nb_read = stream.get("nb_read_frames") or stream.get("nb_frames")
     if nb_read is None:

@@ -160,9 +160,13 @@ def _encode_frames(
             "-frames:v",
             str(total_frames),
             "-c:v",
-            "png",
+            "prores_ks",
+            "-profile:v",
+            "4444",
             "-pix_fmt",
-            "rgba",
+            "yuva444p10le",
+            "-vendor",
+            "apl0",
             str(output),
         ]
     else:

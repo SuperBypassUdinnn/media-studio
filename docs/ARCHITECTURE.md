@@ -7,6 +7,7 @@
 - **Mode:** `standalone` CLI + Python library (`ms` / `media_studio`)
 - **Primary Video Stack:** Promo v2 (`EffectCraft 0.26.0+` + `FilmCraft 0.21.0+` + `SoundCraft 0.21.0+`)
 - **UI & Vector Engines:** `FigCraft 0.19.0+`, `VectorCraft 0.25.2+`, Playwright/Chromium HTML motion, Inkscape/ImageMagick (`svg_kit`)
+- **HTML motion:** transparent renders encode ProRes 4444 (`prores_ks`, `yuva444p10le`/`yuva444p12le` depending on ffmpeg profile-derived bit depth, `-vendor apl0`); opaque renders use libx264 `yuv420p` main profile.
 - **3D Engine:** Blender `5.3.0` (`Cycles`/`EEVEE`, GPU-accelerated), `gltf-transform`, `trimesh`, `MaterialCraft`, `TextureCraft`
 - **Verification Stack:** `submodules/media-mcp` (FastMCP stdio server) + `Dual-Gate Critic` (`critique.py`, `promo_qc.py`, `promo_critique_checks.py`)
 
