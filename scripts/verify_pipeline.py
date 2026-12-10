@@ -7,15 +7,19 @@ Purpose:
     and CI (full mode).
 
 Data & Logic Flow:
-    CLI flags -> ruff check/format -> pytest (fast: pinned smoke files;
-    full: ``-m "not slow and not network"`` with xdist when available) ->
-    vulture dead-code scan (warnings in --fast, blocking in full mode) ->
-    doc drift gate -> TypeScript/Node package checks -> E2E suites in full
-    mode -> aggregate exit status.
+    CLI flags (optionally ``--staged <paths>`` forwarded by the pre-commit
+    hook) -> ruff check/format -> pytest (fast: pinned smoke files minus the
+    dominant SFX bundle test; full: ``-m "not slow and not network"`` with
+    xdist when available) -> vulture dead-code scan (fast: staged-scoped and
+    warning-only; full: whole tree and blocking) -> doc drift gate ->
+    TypeScript/Node package checks -> E2E suites in full mode -> aggregate
+    exit status. In fast mode with ``--staged``, commits that touch no code
+    files skip pytest and vulture entirely.
 
 Key Components:
-    run_check, report_dead_code, run_dead_code, run_e2e_checks,
-    main (aggregates per-check results into the exit status)
+    run_check, code_touched, build_pytest_cmd, report_dead_code,
+    run_dead_code, run_e2e_checks, main (aggregates per-check results into
+    the exit status)
 """
 
 from __future__ import annotations
@@ -25,7 +29,7 @@ import json
 import shutil
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePath
 
 
 def run_check(cmd: list[str], cwd: Path | None = None, name: str = "") -> bool:
@@ -53,6 +57,64 @@ def run_check(cmd: list[str], cwd: Path | None = None, name: str = "") -> bool:
 
 def warn_dead_code_skip(tool: str) -> None:
     print(f"[WARN] {tool} not found; install it to activate the dead-code gate.")
+
+
+CODE_PATH_PREFIXES = ("src", "tests", "scripts")
+CODE_ROOT_FILES = {"pyproject.toml", "whitelist.py"}
+
+
+def code_touched(staged: list[str] | None) -> bool:
+    """Return True when the staged set (or full-tree mode) includes code files.
+
+    ``staged is None`` means full-tree mode (no ``--staged`` flag was passed),
+    which always counts as code touched. Otherwise a staged path triggers the
+    code gates when it lives under ``src/``, ``tests/``, or ``scripts/``, or is
+    a root configuration file that can change test or lint behavior.
+    """
+
+    if staged is None:
+        return True
+    for path in staged:
+        parts = PurePath(path).parts
+        if parts and parts[0] in CODE_PATH_PREFIXES:
+            return True
+        if len(parts) == 1 and parts[0] in CODE_ROOT_FILES:
+            return True
+    return False
+
+
+def build_pytest_cmd(py_exec: str, fast_mode: bool) -> list[str]:
+    """Build the pytest invocation for the requested mode.
+
+    Fast mode runs the pinned smoke files and deselects the dominant SFX
+    bundle test (it stays covered by full mode and CI). Full mode selects by
+    marker and uses xdist when it is installed.
+    """
+
+    if fast_mode:
+        return [
+            py_exec,
+            "-m",
+            "pytest",
+            "-q",
+            "tests/test_engine_dispatcher.py",
+            "tests/test_critique_artifact_backed.py",
+            "tests/test_critique_dual_gate.py",
+            "tests/test_storyboard_multi_engine.py",
+            "tests/test_sfx_world_class.py",
+            "tests/test_stage_and_typography_3d.py",
+            "tests/test_main.py",
+            "--deselect",
+            "tests/test_sfx_world_class.py::test_bundled_sfx_has_all_four_world_class_layers",
+        ]
+    pytest_cmd = [py_exec, "-m", "pytest", "-q", "-m", "not slow and not network"]
+    try:
+        import xdist  # noqa: F401
+
+        pytest_cmd.extend(["-n", "auto"])
+    except ImportError:
+        pass
+    return pytest_cmd
 
 
 def report_dead_code(label: str, findings: list[str], block: bool) -> bool:
@@ -172,10 +234,26 @@ def main() -> int:
     parser.add_argument(
         "--fast", action="store_true", help="Fast iteration mode (skips heavy suites)"
     )
+    parser.add_argument(
+        "--staged",
+        nargs="*",
+        default=None,
+        help=(
+            "Staged file paths (forwarded by the pre-commit hook). In fast mode, "
+            "pytest and vulture are skipped when no staged path is a code file, "
+            "and vulture is scoped to the staged Python files. Full mode is unchanged."
+        ),
+    )
     parser.add_argument("--skip-vuln", action="store_true", help="Skip vulnerability scanning")
     args = parser.parse_args()
     fast_mode = args.fast
+    staged = args.staged
     failures = 0
+    fast_staged = fast_mode and staged is not None
+    run_code_gates = True
+    if fast_staged and not code_touched(staged):
+        run_code_gates = False
+        print("[INFO] No staged code files; skipping pytest and vulture.")
 
     # Python checks
     py_exec = sys.executable
@@ -188,44 +266,30 @@ def main() -> int:
     ):
         failures += 1
 
-    if fast_mode:
-        pytest_cmd = [
-            py_exec,
-            "-m",
-            "pytest",
-            "-q",
-            "tests/test_engine_dispatcher.py",
-            "tests/test_critique_artifact_backed.py",
-            "tests/test_critique_dual_gate.py",
-            "tests/test_storyboard_multi_engine.py",
-            "tests/test_sfx_world_class.py",
-            "tests/test_stage_and_typography_3d.py",
-            "tests/test_main.py",
-        ]
-    else:
-        pytest_cmd = [py_exec, "-m", "pytest", "-q", "-m", "not slow and not network"]
-        try:
-            import xdist  # noqa: F401
-
-            pytest_cmd.extend(["-n", "auto"])
-        except ImportError:
-            pass
-    if not run_check(pytest_cmd, name="pytest"):
+    if run_code_gates and not run_check(build_pytest_cmd(py_exec, fast_mode), name="pytest"):
         failures += 1
 
     # Dead-code gate (vulture). whitelist.py carries the documented false
     # positives: serialized dataclass fields, module config constants, public
-    # API surface, pytest fixtures, and signature-mirror stubs.
-    if run_dead_code(
+    # API surface, pytest fixtures, and signature-mirror stubs. Fast mode with
+    # --staged scopes the scan to the staged Python files and skips it for
+    # docs-only commits; full mode keeps the whole-tree blocking scan.
+    vulture_paths: list[str] | None = ["src", "tests", "scripts"]
+    if fast_staged:
+        vulture_paths = None
+        if run_code_gates:
+            staged_py = [p for p in staged if p != "whitelist.py" and PurePath(p).suffix == ".py"]
+            vulture_paths = staged_py or None
+            if vulture_paths is None:
+                print("[INFO] No staged Python files; skipping vulture.")
+    if vulture_paths is not None and run_dead_code(
         [
             py_exec,
             "-m",
             "vulture",
             "--exclude",
             "*venv*,*build*,*dist*,*node_modules*",
-            "src",
-            "tests",
-            "scripts",
+            *vulture_paths,
             "whitelist.py",
         ],
         name="vulture dead-code",
