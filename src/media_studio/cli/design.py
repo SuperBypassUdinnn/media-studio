@@ -152,24 +152,23 @@ def cmd_design_render(args: argparse.Namespace) -> int:
     try:
         project = load_fn(args.project)
         if backend == "photocraft":
-            from media_studio.photocraft import PhotoCraftSpec, composite_thumbnail
+            from media_studio.photocraft import render_design_photocraft
 
-            out_png = project.root / "out" / "design" / f"{args.variant or 'thumbnail'}.png"
-            composite_thumbnail(PhotoCraftSpec(title=project.title), out_png)
-            print(f"  ok   photocraft -> {out_png.relative_to(project.root)}")
-            print("verdict: pass")
-            return EXIT_OK
+            report = render_design_photocraft(project, args.variant)
         if backend == "designcraft":
-            from media_studio.designcraft import (
-                DesignCraftSpec,
-                export_editorial_layout,
-            )
+            from media_studio.designcraft import render_design_designcraft
 
-            out_pdf = project.root / "out" / "design" / f"{args.variant or 'editorial'}.pdf"
-            export_editorial_layout(DesignCraftSpec(title=project.title, pdf_x4=True), out_pdf)
-            print(f"  ok   designcraft -> {out_pdf.relative_to(project.root)}")
-            print("verdict: pass")
-            return EXIT_OK
+            report = render_design_designcraft(project, args.variant)
+        if backend in ("photocraft", "designcraft"):
+            for variant in report["variants"]:
+                mark = "ok  " if variant.get("ok") else "FAIL"
+                print(f"  {mark} {variant.get('id')}")
+                for problem in variant.get("problems") or []:
+                    print(f"        {problem}")
+            if report.get("report_path"):
+                print(f"  report: {Path(report['report_path']).relative_to(project.root)}")
+            print("verdict: " + ("pass" if report.get("ok") else "FAIL"))
+            return EXIT_OK if report.get("ok") else EXIT_FAILURE
         if backend == "vectorcraft":
             from media_studio.vectorcraft import VectorArtSpec, render_vector_asset
 
