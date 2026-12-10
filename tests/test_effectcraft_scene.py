@@ -23,6 +23,8 @@ import pytest
 from PIL import Image
 
 from media_studio import effectcraft_scene
+from media_studio.effectcraft_choreography import _ease_progress
+from media_studio.effectcraft_scene_helpers import animate_prop_commands
 from media_studio.promo import PromoBeat
 
 
@@ -543,3 +545,56 @@ def test_custom_scene_accepts_camera_pos_alias(tmp_path: Path) -> None:
     new_cam = next(c for c in cmds if c["id"] == "layer.newCamera")
     assert new_cam["params"]["position"] == [960.0, 540.0, -1350.0]
     assert new_cam["params"]["poi"] == [960.0, 540.0, 0.0]
+
+
+def test_native_bezier_emission_speed_ramp() -> None:
+    """Native Bezier emission for speed_ramp produces keys.select/interpolation/setEase."""
+
+    cmds = animate_prop_commands(
+        "hero_card",
+        "transform/position",
+        [
+            {"t": 0.0, "v": [0.0, 0.0, -200]},
+            {"t": 1.0, "v": [100.0, 100.0, -120], "ease": "speed_ramp"},
+        ],
+        duration=2.0,
+        fps=60.0,
+        width=1920,
+        height=1080,
+    )
+    ids = [c["id"] for c in cmds]
+    assert "keys.select" in ids
+    assert "keys.interpolation" in ids
+    assert "keys.setEase" in ids
+
+    select = next(c for c in cmds if c["id"] == "keys.select")
+    assert select["params"]["layer"] == "hero_card"
+    assert select["params"]["path"] == "transform/position"
+    assert len(select["params"]["times"]) >= 2
+
+    interp = next(c for c in cmds if c["id"] == "keys.interpolation")
+    assert interp["params"]["layer"] == "hero_card"
+    assert interp["params"]["path"] == "transform/position"
+    assert interp["params"]["interpolation"] == "bezier"
+
+    ease_cmds = [c for c in cmds if c["id"] == "keys.setEase"]
+    assert len(ease_cmds) == 2  # symmetric in + out for speed_ramp
+    sides = {c["params"]["side"] for c in ease_cmds}
+    assert sides == {"in", "out"}
+    for c in ease_cmds:
+        assert c["params"]["speed"] == 25.0
+        assert c["params"]["influence"] == 65
+        assert c["params"]["layer"] == "hero_card"
+        assert c["params"]["path"] == "transform/position"
+
+    # speed_ramp S-curve invariants
+    assert _ease_progress(0.5, "speed_ramp") == 0.5
+    assert _ease_progress(0.45, "speed_ramp") <= 0.42
+    assert _ease_progress(0.55, "speed_ramp") >= 0.58
+    assert (_ease_progress(0.55, "speed_ramp") - _ease_progress(0.45, "speed_ramp")) >= 0.08
+    # monotonic
+    prev = _ease_progress(0.0, "speed_ramp")
+    for step in range(1, 101):
+        cur = _ease_progress(step / 100, "speed_ramp")
+        assert cur >= prev - 1e-9
+        prev = cur

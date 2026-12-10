@@ -73,16 +73,29 @@ def measure_static_hold_ratio(
     is_static = diffs < STATIC_DIFF_THRESHOLD
     total_hold = float(is_static.mean())
 
+    # Contiguous static runs measured in seconds. Brief post-entrance plateaus
+    # (<= 1.2 s) are reading rests and do not count toward failure; only dead
+    # segments (>= 1.5 s) feed max_contig / total_hold so a dynamic beat with a
+    # short reading pause is not failed.
     max_run = 0
     cur_run = 0
+    longest_dead_run = 0
+    dead_frames = 0
     for flag in is_static:
         if flag:
             cur_run += 1
             if cur_run > max_run:
                 max_run = cur_run
         else:
+            if cur_run > 0 and cur_run / sample_fps >= 1.5:
+                longest_dead_run = max(longest_dead_run, cur_run)
+                dead_frames += cur_run
             cur_run = 0
-    max_contig = max_run / max(1, len(is_static))
+    if cur_run > 0 and cur_run / sample_fps >= 1.5:
+        longest_dead_run = max(longest_dead_run, cur_run)
+        dead_frames += cur_run
+    max_contig = longest_dead_run / max(1, len(is_static))
+    total_hold = dead_frames / max(1, len(is_static))
     return total_hold, max_contig
 
 

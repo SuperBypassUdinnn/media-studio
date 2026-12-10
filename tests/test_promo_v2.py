@@ -1314,3 +1314,65 @@ def test_render_promo_v2_caches_custom_scene_and_persists_ecproj_and_qc_telemetr
     deliv_qc = qc["deliverables"]["master-16x9"]
     assert deliv_qc["engine_version"]
     assert deliv_qc["render_path"] == "gpu"
+
+
+def test_plan_promo_v2_assigns_choreography_camera_move(tmp_path: Path) -> None:
+    """composer v2 assigns each beat's camera_move from BEAT_CAMERA_CHOREOGRAPHY."""
+    from media_studio.manifest import Brand, Budget, Project
+    from media_studio.promo_planner import BEAT_CAMERA_CHOREOGRAPHY, plan_promo
+
+    project = Project(
+        root=tmp_path / "proj",
+        slug="proj",
+        title="Proj",
+        status="draft",
+        deliverables=(),
+        brand=Brand(),
+        budget=Budget(),
+        assets={},
+        timeline=(),
+        video=None,
+        design=None,
+        effects=(),
+        raw={},
+    )
+
+    plan_v2 = plan_promo(
+        project,
+        script="Hook statement. Problem statement. Demo statement. Proof statement. CTA statement.",
+        composer="v2",
+    )
+    assert [b.camera_move for b in plan_v2.beats] == [
+        BEAT_CAMERA_CHOREOGRAPHY[b.kind] for b in plan_v2.beats
+    ]
+    assert plan_v2.beats[0].camera_move == "snap_zoom"
+    assert plan_v2.beats[1].camera_move == "lateral_glide"
+    assert plan_v2.beats[2].camera_move == "locked_drift"
+    assert plan_v2.beats[3].camera_move == "crane_rise"
+    assert plan_v2.beats[4].camera_move == "calm_settle"
+
+    # composer v1 leaves camera_move unset
+    plan_v1 = plan_promo(
+        project,
+        script="Hook statement. Problem statement. Demo statement. Proof statement. CTA statement.",
+        composer="v1",
+    )
+    assert all(b.camera_move is None for b in plan_v1.beats)
+
+
+def test_camera_move_target_returns_distinct_non_diagonal_vectors() -> None:
+    """Each named choreography move yields a distinct, non-diagonal target vector."""
+    from media_studio import effectcraft_3d
+
+    moves = ("snap_zoom", "lateral_glide", "center_push", "calm_settle")
+    results = [effectcraft_3d._camera_move_target(m, 960.0, 540.0) for m in moves]
+    positions = [pos for pos, _ori in results]
+    assert len({tuple(p) for p in positions}) == len(moves)
+    # snap_zoom: strong Z push-in, no lateral drift (cx, cy preserved)
+    assert effectcraft_3d._camera_move_target("snap_zoom", 960.0, 540.0)[0][:2] == [
+        960.0,
+        540.0,
+    ]
+    # lateral_glide: clean X slide with counter-tilt (orientation Y nonzero)
+    _, ori = effectcraft_3d._camera_move_target("lateral_glide", 960.0, 540.0)
+    assert ori[1] != 0.0

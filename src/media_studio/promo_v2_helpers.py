@@ -38,6 +38,12 @@ from media_studio import (
 from media_studio.library import LIBRARY_ROOT, search_assets
 from media_studio.manifest import Project
 from media_studio.promo import PromoBeat, PromoError
+from media_studio.promo_planner import BEAT_CAMERA_CHOREOGRAPHY
+
+# Legacy moves plus every choreography matrix value are recognized camera targets.
+_KNOWN_CAMERA_MOVES = frozenset(
+    {"dolly", "pan", "orbit", "dof", "orbit_dolly", *BEAT_CAMERA_CHOREOGRAPHY.values()}
+)
 
 logger = logging.getLogger(__name__)
 
@@ -290,6 +296,8 @@ def _render_beat_layers(
     failures: list[str] = []
 
     camera_move = getattr(beat, "camera_move", None) or "orbit_dolly"
+    if camera_move not in _KNOWN_CAMERA_MOVES:
+        camera_move = "orbit_dolly"
     raw_card_3d = getattr(beat, "card_3d", False)
     card_3d = raw_card_3d if isinstance(raw_card_3d, dict) and raw_card_3d else None
 

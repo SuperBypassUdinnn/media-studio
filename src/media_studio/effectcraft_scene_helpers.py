@@ -24,8 +24,9 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
-from media_studio import effectcraft_3d, effectcraft_svg, html_motion
+from media_studio import effectcraft_svg, html_motion
 from media_studio.effectcraft import EffectCraftError
+from media_studio.effectcraft_choreography import _emit_segment_samples
 
 
 def hex_to_rgba(color: str, default: tuple[float, float, float] = (1.0, 1.0, 1.0)) -> list[float]:
@@ -80,123 +81,11 @@ def resolve_size2(
     return [round(w_val, 2), round(h_val, 2)]
 
 
-def _ease_progress(u: float, ease: str) -> float:
-    u = max(0.0, min(1.0, float(u)))
-    if ease == "linear":
-        return u
-    if ease == "expo_out":
-        return 1.0 if u >= 1.0 else 1.0 - pow(2.0, -10.0 * u)
-    if ease == "expo_in":
-        return 0.0 if u <= 0.0 else pow(2.0, 10.0 * (u - 1.0))
-    if ease in ("expo_in_out", "speed_ramp"):
-        if u <= 0.0:
-            return 0.0
-        if u >= 1.0:
-            return 1.0
-        if ease == "speed_ramp":
-            # Fast launch, expressive mid-hold plateau, rapid whip out
-            if u < 0.5:
-                return 0.5 * pow(2.0 * u, 0.38)
-            return 1.0 - 0.5 * pow(2.0 * (1.0 - u), 0.38)
-        if u < 0.5:
-            return pow(2.0, 20.0 * u - 10.0) / 2.0
-        return (2.0 - pow(2.0, -20.0 * u + 10.0)) / 2.0
-    # Smooth cubic ease in-out fallback
-    return 3.0 * u * u - 2.0 * u * u * u
-
-
 def _norm_pos(val: Any, width: int, height: int) -> Any:
     if isinstance(val, (list, tuple)) and len(val) >= 2:
         z = float(val[2]) if len(val) > 2 else 0.0
         return [round(float(val[0]) * width, 2), round(float(val[1]) * height, 2), round(z, 2)]
     return val
-
-
-def _emit_segment_samples(
-    layer_name: str,
-    prop_path: str,
-    start_v: Any,
-    end_v: Any,
-    *,
-    t0: float,
-    t1: float,
-    ease: str,
-    fps: float,
-    damping: float = 13.0,
-    stiffness: float = 190.0,
-) -> list[dict[str, Any]]:
-    cmds: list[dict[str, Any]] = []
-    seg_dur = max(0.05, t1 - t0)
-    is_list = isinstance(start_v, (list, tuple))
-    s_list = [float(x) for x in start_v] if is_list else [float(start_v)]
-    e_list = [float(x) for x in end_v] if is_list else [float(end_v)]
-
-    if ease == "spring":
-        samples = effectcraft_3d.sample_spring_3d(
-            s_list,
-            e_list,
-            duration=seg_dur,
-            fps=min(fps, 30.0),
-            damping=damping,
-            stiffness=stiffness,
-        )
-        for sample in samples:
-            val = sample["v"] if is_list else sample["v"][0]
-            cmds.append(
-                {
-                    "id": "prop.addKey",
-                    "params": {
-                        "layer": layer_name,
-                        "path": prop_path,
-                        "time": round(t0 + float(sample["t"]), 4),
-                        "value": val,
-                    },
-                }
-            )
-        return cmds
-
-    if ease == "linear":
-        cmds.append(
-            {
-                "id": "prop.addKey",
-                "params": {
-                    "layer": layer_name,
-                    "path": prop_path,
-                    "time": round(t0, 4),
-                    "value": start_v,
-                },
-            }
-        )
-        cmds.append(
-            {
-                "id": "prop.addKey",
-                "params": {
-                    "layer": layer_name,
-                    "path": prop_path,
-                    "time": round(t1, 4),
-                    "value": end_v,
-                },
-            }
-        )
-        return cmds
-
-    steps = max(4, min(24, round(seg_dur * min(fps, 24.0))))
-    for step in range(steps + 1):
-        u = step / steps
-        e = _ease_progress(u, ease)
-        interp = [round(sv + (ev - sv) * e, 4) for sv, ev in zip(s_list, e_list, strict=True)]
-        cmds.append(
-            {
-                "id": "prop.addKey",
-                "params": {
-                    "layer": layer_name,
-                    "path": prop_path,
-                    "time": round(t0 + seg_dur * u, 4),
-                    "value": interp if is_list else interp[0],
-                },
-            }
-        )
-    return cmds
 
 
 def animate_prop_commands(
@@ -232,6 +121,7 @@ def animate_prop_commands(
                 fps=fps,
                 damping=float(k1.get("damping", 13.0)),
                 stiffness=float(k1.get("stiffness", 190.0)),
+                multi_segment=len(anim) >= 3,
             )
             if i > 0 and seg_cmds and abs(seg_cmds[0]["params"]["time"] - t0) < 1e-3:
                 seg_cmds = seg_cmds[1:]
