@@ -1376,3 +1376,201 @@ def test_camera_move_target_returns_distinct_non_diagonal_vectors() -> None:
     # lateral_glide: clean X slide with counter-tilt (orientation Y nonzero)
     _, ori = effectcraft_3d._camera_move_target("lateral_glide", 960.0, 540.0)
     assert ori[1] != 0.0
+
+
+def test_render_promo_v2_dispatches_direct_figcraft_and_vectorcraft_beats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Standard non-scene PromoBeat.figcraft and PromoBeat.vectorcraft wire through promo_v2."""
+    from PIL import Image
+
+    from media_studio.promo import compute_beat_cache_key
+
+    root = _make_v2_project(tmp_path)
+    project = load_project(root)
+    fig_png = tmp_path / "figcraft_card.png"
+    Image.new("RGBA", (640, 400), (15, 23, 42, 255)).save(fig_png)
+
+    beat0 = PromoBeat(
+        kind="feature",
+        text="Branded FigCraft Card",
+        duration=2.0,
+        figcraft={"subtitle": "SaaS UI", "theme": "dark"},
+        vectorcraft={"portal_preset": "sparkle", "extrusion": True},
+    )
+    beat1 = PromoBeat(
+        kind="cta",
+        text="Portal Vector Only",
+        duration=2.0,
+        vectorcraft="ring",
+    )
+    restored = PromoBeat.from_dict(beat0.to_dict())
+    assert restored.figcraft == beat0.figcraft
+    assert restored.vectorcraft == beat0.vectorcraft
+    assert compute_beat_cache_key(
+        project, beat0, 0, aspect="16:9", fps=30
+    ) != compute_beat_cache_key(
+        project,
+        replace(beat0, figcraft={"subtitle": "Updated UI", "theme": "light"}),
+        0,
+        aspect="16:9",
+        fps=30,
+    )
+
+    plan = PromoPlan(
+        project_slug=project.slug,
+        aspects=("16:9",),
+        script="Branded FigCraft Card. Portal Vector Only.",
+        beats=(beat0, beat1),
+        estimated_gen_calls=0,
+        references=(),
+        total_duration=4.0,
+        audio_mode="bgm-only",
+        composer="v2",
+        snap_to_music=False,
+    )
+
+    fig_layers: list[dict[str, object]] = []
+    vec_layers: list[dict[str, object]] = []
+    captured_media: list[list[object]] = []
+
+    def _fake_fig(layer, _scratch, **_kw):
+        fig_layers.append(dict(layer))
+        return fig_png
+
+    def _fake_vec(layer, _scratch, **_kw):
+        vec_layers.append(dict(layer))
+        return (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+            '<circle cx="50" cy="50" r="40" fill="#38BDF8"/></svg>'
+        )
+
+    def _mock_video(output: Path, color: str = "purple") -> Path:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "lavfi", "-i", f"color=c={color}:s=320x240:d=1.0", str(output)],
+            check=True,
+            capture_output=True,
+        )
+        return output
+
+    fig_scenes: list[tuple[dict[str, object], bool]] = []
+
+    def _fake_custom_scene(scene_spec, output, *, transparent=False, **_kw):
+        fig_scenes.append((dict(scene_spec), bool(transparent)))
+        return _mock_video(Path(output), "navy")
+
+    monkeypatch.setattr("media_studio.figcraft.materialize_scene_layer", _fake_fig)
+    monkeypatch.setattr("media_studio.vectorcraft.materialize_scene_svg", _fake_vec)
+    monkeypatch.setattr(
+        "media_studio.promo_backdrop.render_motion_backdrop",
+        lambda out, **_kw: Path(out).write_bytes(b"bg-mp4") or Path(out),
+    )
+    monkeypatch.setattr(
+        "media_studio.effectcraft_scene.render_custom_scene",
+        _fake_custom_scene,
+    )
+    monkeypatch.setattr(
+        "media_studio.effectcraft_svg.render_svg_assembly_comp",
+        lambda _svg, output, **_kw: _mock_video(Path(output), "cyan"),
+    )
+    monkeypatch.setattr(
+        "media_studio.promo_v2.build_promo_v2_fcproj",
+        lambda _s, out_fc, bm, _au, **_kw: (
+            captured_media.append(list(bm)) or Path(out_fc).write_text("{}") or Path(out_fc)
+        ),
+    )
+    monkeypatch.setattr(
+        "media_studio.promo_v2.export_promo_v2_fcproj",
+        lambda _fc, out_mp4, **_kw: Path(out_mp4).write_bytes(b"mp4") or Path(out_mp4),
+    )
+    monkeypatch.setattr(
+        "media_studio.video.encode_with_loudness",
+        lambda src, dst, **_kw: Path(dst).write_bytes(Path(src).read_bytes()) or None,
+    )
+    monkeypatch.setattr(
+        "media_studio.video.qc_report", lambda *_a, **_k: {"ok": True, "checks": {}}
+    )
+
+    res = render_promo_v2(
+        project, plan, auto=True, force=True, deliverables=("master-16x9",), fps=30
+    )
+    assert res.gated is False
+    assert len(fig_layers) == 1
+    assert fig_layers[0]["palette"]["accent"] == "#38BDF8"
+    assert fig_layers[0]["font_family"] == "Noto Sans"
+    assert len(fig_scenes) == 1
+    f_scene, f_transp = fig_scenes[0]
+    assert f_transp is True
+    assert f_scene["stage"] == {"transparent": True}
+    assert f_scene["layers"][0]["self_lit"] is True
+    assert f_scene["layers"][0]["scale"] == [50.0, 50.0, 100.0]
+    assert [v["portal_preset"] for v in vec_layers] == ["sparkle", "ring"]
+    assert all(v["fill"] == "#38BDF8" for v in vec_layers)
+    assert len(captured_media) == 1
+    b0, b1 = captured_media[0]
+    assert b0.overlay_path is not None and "v2_figcraft" in b0.overlay_path.name
+    assert b0.title_path is not None and "v3_vectorcraft" in b0.title_path.name
+    assert b1.overlay_path is not None and "v2_vectorcraft" in b1.overlay_path.name
+    assert b1.title_path is None
+
+    from media_studio.effectcraft_scene_helpers import normalize_figcraft_layer
+
+    empty_norm = normalize_figcraft_layer(
+        PromoBeat(kind="hook", text="Hi", duration=1.5, figcraft={}), project
+    )
+    assert empty_norm is not None and empty_norm["type"] == "figcraft"
+
+
+def test_storyboard_and_scene_enrichment_for_figcraft_and_vectorcraft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Brand defaults flow into beat.scene craft layers and storyboard previews figcraft."""
+    from PIL import Image
+
+    from media_studio.effectcraft_scene_helpers import enrich_scene_craft_layers
+    from media_studio.promo_storyboard import render_real_storyboard
+
+    root = _make_v2_project(tmp_path)
+    project = load_project(root)
+    enriched = enrich_scene_craft_layers(
+        {
+            "stage": {"background": "#0B1020"},
+            "layers": [
+                {"type": "figcraft", "title": "Card"},
+                {"type": "vectorcraft", "portal_preset": "sparkle"},
+            ],
+        },
+        project,
+    )
+    assert enriched["layers"][0]["palette"]["accent"] == "#38BDF8"
+    assert enriched["layers"][0]["font_family"] == "Noto Sans"
+    assert enriched["layers"][1]["fill"] == "#38BDF8"
+
+    fig_png = tmp_path / "sb_fig.png"
+    Image.new("RGBA", (400, 260), (56, 189, 248, 255)).save(fig_png)
+    monkeypatch.setattr("media_studio.figcraft.materialize_scene_layer", lambda *_a, **_k: fig_png)
+    monkeypatch.setattr(
+        "media_studio.promo_storyboard.render_motion_backdrop",
+        lambda out, **_kw: (
+            subprocess.run(
+                ["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=#0F172A:s=320x180:d=0.6", str(out)],
+                check=True,
+                capture_output=True,
+            )
+            or Path(out)
+        ),
+    )
+    sb_out = tmp_path / "storyboard.png"
+    plan = PromoPlan(
+        project_slug=project.slug,
+        aspects=("16:9",),
+        script="Card.",
+        beats=(PromoBeat(kind="demo", text="Card", duration=2.0, figcraft=True),),
+        estimated_gen_calls=0,
+        references=(),
+        total_duration=2.0,
+        composer="v2",
+    )
+    rendered = render_real_storyboard(project, plan, sb_out)
+    assert rendered.is_file() and rendered.stat().st_size > 1000

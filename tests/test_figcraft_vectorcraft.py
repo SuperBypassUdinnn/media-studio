@@ -556,3 +556,67 @@ def test_live_vectorcraft_cli_smoke_multi_shape_and_portal(tmp_path: Path) -> No
     assert "#22d3ee" in svg_text.lower()
     assert "#ec4899" in svg_text.lower()
     assert "#6366f1" in svg_text.lower()
+
+
+def test_cli_design_supports_vectorcraft_and_figcraft_backends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ms design render/svg build expose vectorcraft and figcraft per Spec §4.5."""
+    import json
+
+    from media_studio.cli.__main__ import main as cli_main
+
+    proj = tmp_path / "design-craft"
+    proj.mkdir()
+    (proj / "project.yaml").write_text(
+        "slug: design-craft\ntitle: Design Craft\nstatus: draft\ndeliverables: []\n"
+        "brand:\n  palette:\n    primary: '#0B1020'\n    accent: '#38BDF8'\n"
+        "  fonts:\n    heading: Inter\nassets: {}\n",
+        encoding="utf-8",
+    )
+
+    seen_calls: list[str] = []
+    monkeypatch.setattr(
+        "media_studio.vectorcraft.render_vector_asset",
+        lambda spec, out, **_k: (
+            seen_calls.append(f"render_vector:{spec.portal_preset}:{spec.fill}")
+            or Path(out).parent.mkdir(parents=True, exist_ok=True)
+            or Path(out).write_text("<svg/>", encoding="utf-8")
+            or Path(out)
+        ),
+    )
+    monkeypatch.setattr(
+        "media_studio.figcraft.render_ui_card",
+        lambda spec, out, **_k: (
+            seen_calls.append(f"render_card:{spec.title}:{spec.font_family}")
+            or Path(out).parent.mkdir(parents=True, exist_ok=True)
+            or Path(out).write_bytes(b"png")
+            or Path(out)
+        ),
+    )
+    monkeypatch.setattr(
+        "media_studio.vectorcraft.materialize_scene_svg",
+        lambda spec, *_a, **_k: (
+            seen_calls.append(f"materialize:{spec.get('portal_preset')}")
+            or '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"/>'
+        ),
+    )
+
+    assert cli_main(["design", "render", str(proj), "--backend", "vectorcraft"]) == 0
+    assert cli_main(["design", "render", str(proj), "--backend", "figcraft"]) == 0
+
+    spec_file = tmp_path / "portal.json"
+    spec_file.write_text(
+        json.dumps({"type": "vectorcraft", "portal_preset": "sparkle", "width": 200}),
+        encoding="utf-8",
+    )
+    out_svg = tmp_path / "out_portal.svg"
+    assert (
+        cli_main(["design", "svg", "build", "--spec", str(spec_file), "--out", str(out_svg)]) == 0
+    )
+    assert out_svg.is_file() and "<svg" in out_svg.read_text(encoding="utf-8")
+    assert seen_calls == [
+        "render_vector:sparkle:#38BDF8",
+        "render_card:Design Craft:Inter",
+        "materialize:sparkle",
+    ]

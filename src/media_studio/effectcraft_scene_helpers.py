@@ -16,6 +16,8 @@ Key Components:
     - ``materialize_card_media`` / ``materialize_card_png``
     - ``stage_commands``
     - ``resolve_preview_geometry`` / ``ensure_exact_png_size``
+    - ``enrich_scene_craft_layers``
+    - ``normalize_figcraft_layer`` / ``normalize_vectorcraft_layers``
 """
 
 from __future__ import annotations
@@ -266,6 +268,8 @@ def stage_commands(
     height: int,
     duration: float = 0.0,
 ) -> list[dict[str, Any]]:
+    if stage.get("transparent"):
+        return []
     cmds: list[dict[str, Any]] = []
     bg_hex = str(stage.get("background", "#070913"))
     cmds.append(
@@ -468,3 +472,82 @@ def ensure_exact_png_size(output_png: Path, width: int, height: int) -> Path:
             if im.size != (width, height):
                 im.resize((width, height), Image.Resampling.LANCZOS).save(output_png)
     return output_png
+
+
+def enrich_scene_craft_layers(scene_spec: dict[str, Any], project: Any) -> dict[str, Any]:
+    """Inject ``project.brand`` palette and font defaults into FigCraft/VectorCraft layers."""
+
+    layers = scene_spec.get("layers")
+    if not isinstance(layers, list):
+        return dict(scene_spec)
+    brand = getattr(project, "brand", None)
+    palette = dict(getattr(brand, "palette", None) or {})
+    fonts = dict(getattr(brand, "fonts", None) or {})
+    heading_font = str(fonts.get("heading") or "Inter")
+    accent = str(palette.get("accent") or "#6366F1")
+    enriched: list[Any] = []
+    for layer in layers:
+        if not isinstance(layer, dict):
+            enriched.append(layer)
+            continue
+        item = dict(layer)
+        ltype = str(item.get("type", "")).lower()
+        if ltype == "figcraft":
+            if palette and "palette" not in item:
+                item["palette"] = palette
+            if heading_font and "font_family" not in item:
+                item["font_family"] = heading_font
+        elif (
+            ltype == "vectorcraft"
+            and "fill" not in item
+            and not item.get("source_file")
+            and not item.get("path")
+        ):
+            item["fill"] = accent
+        enriched.append(item)
+    return {**scene_spec, "layers": enriched}
+
+
+def normalize_figcraft_layer(beat: Any, project: Any) -> dict[str, Any] | None:
+    """Build a normalized ``type: "figcraft"`` layer dict from a ``PromoBeat``."""
+
+    raw = getattr(beat, "figcraft", None)
+    if raw is None or raw is False:
+        return None
+    layer = dict(raw) if isinstance(raw, dict) else {}
+    layer.setdefault("type", "figcraft")
+    layer.setdefault("title", str(getattr(beat, "text", ""))[:48])
+    layer.setdefault("subtitle", str(getattr(beat, "kind", "")).upper())
+    layer.setdefault("transparent", True)
+    brand = getattr(project, "brand", None)
+    palette = getattr(brand, "palette", None)
+    fonts = getattr(brand, "fonts", None)
+    if palette and "palette" not in layer:
+        layer["palette"] = dict(palette)
+    if fonts and "font_family" not in layer:
+        layer["font_family"] = str(fonts.get("heading") or "Inter")
+    return layer
+
+
+def normalize_vectorcraft_layers(beat: Any, accent_color: str) -> list[dict[str, Any]]:
+    """Build normalized ``type: "vectorcraft"`` layer dicts from a ``PromoBeat``."""
+
+    raw = getattr(beat, "vectorcraft", None)
+    if not raw:
+        return []
+    if isinstance(raw, str):
+        items = [{"type": "vectorcraft", "portal_preset": raw}]
+    elif isinstance(raw, dict):
+        items = [dict(raw)]
+    elif isinstance(raw, (list, tuple)):
+        items = [
+            dict(entry) if isinstance(entry, dict) else {"portal_preset": str(entry)}
+            for entry in raw
+        ]
+    else:
+        return []
+    for item in items:
+        item.setdefault("type", "vectorcraft")
+        if "fill" not in item and not item.get("source_file") and not item.get("path"):
+            item["fill"] = accent_color
+    return items

@@ -110,11 +110,12 @@ def _render_preview_frame_for_beat(
 
     if getattr(beat, "scene", None):
         from media_studio.effectcraft_scene import render_custom_scene_frame
+        from media_studio.effectcraft_scene_helpers import enrich_scene_craft_layers
 
         sb_png = scratch / f"sb-scene-{idx}.png"
         try:
             render_custom_scene_frame(
-                beat.scene,
+                enrich_scene_craft_layers(beat.scene, project),
                 sb_png,
                 width=prev_w,
                 height=prev_h,
@@ -150,7 +151,55 @@ def _render_preview_frame_for_beat(
         return None
 
     overlay_clip: Path | None = None
-    if beat.template:
+    overlay_img: Image.Image | None = None
+    if getattr(beat, "figcraft", None) not in (None, False):
+        from media_studio.effectcraft_scene_helpers import normalize_figcraft_layer
+
+        fig_spec = normalize_figcraft_layer(beat, project)
+        if fig_spec is not None:
+            try:
+                from media_studio.craft_adapter import CraftError
+                from media_studio.figcraft import materialize_scene_layer
+
+                fig_png = materialize_scene_layer(
+                    fig_spec,
+                    scratch,
+                    width=canon_w,
+                    height=canon_h,
+                    base_dir=project.root,
+                    index=idx,
+                )
+                if fig_png.is_file():
+                    overlay_img = Image.open(fig_png).convert("RGBA")
+            except (CraftError, OSError) as exc:
+                logger.warning("figcraft preview failed for beat %s: %s", idx, exc)
+    elif getattr(beat, "vectorcraft", None):
+        from media_studio.effectcraft_scene_helpers import normalize_vectorcraft_layers
+
+        vec_specs = normalize_vectorcraft_layers(beat, accent)
+        if vec_specs:
+            try:
+                from media_studio.craft_adapter import CraftError
+                from media_studio.svg_export import render_png
+                from media_studio.vectorcraft import materialize_scene_svg
+
+                svg_markup = materialize_scene_svg(
+                    vec_specs[0],
+                    scratch,
+                    width=prev_w,
+                    height=prev_h,
+                    base_dir=project.root,
+                    index=idx,
+                )
+                vec_svg = scratch / f"sb-vec-{idx}.svg"
+                vec_png = scratch / f"sb-vec-{idx}.png"
+                vec_svg.write_text(svg_markup, encoding="utf-8")
+                render_png(vec_svg, vec_png, width=max(120, int(min(prev_w, prev_h) * 0.45)))
+                if vec_png.is_file():
+                    overlay_img = Image.open(vec_png).convert("RGBA")
+            except (CraftError, OSError) as exc:
+                logger.warning("vectorcraft preview failed for beat %s: %s", idx, exc)
+    elif beat.template:
         html_mov = scratch / f"sb-html-{idx}.mov"
         try:
             from media_studio.promo import _beat_html_params
@@ -195,7 +244,13 @@ def _render_preview_frame_for_beat(
         except EffectCraftError:
             overlay_clip = None
 
-    if overlay_clip is not None:
+    if overlay_img is not None:
+        card_thumb = overlay_img.copy()
+        card_thumb.thumbnail((int(bg_img.width * 0.72), int(bg_img.height * 0.72)))
+        cx = (bg_img.width - card_thumb.width) // 2
+        cy = (bg_img.height - card_thumb.height) // 2
+        bg_img.alpha_composite(card_thumb, (cx, cy))
+    elif overlay_clip is not None:
         ov_img = _extract_mid_frame(overlay_clip, preview_dur * 0.5)
         if ov_img is not None:
             ov_img = ov_img.resize(bg_img.size)
@@ -252,7 +307,15 @@ def render_real_storyboard(project: Project, plan: Any, destination: Path) -> Pa
             source_label = (
                 "custom-3d-scene"
                 if getattr(beat, "scene", None)
-                else (beat.template or beat.preset or "backdrop")
+                else (
+                    "figcraft"
+                    if getattr(beat, "figcraft", None) not in (None, False)
+                    else (
+                        "vectorcraft"
+                        if getattr(beat, "vectorcraft", None)
+                        else (beat.template or beat.preset or "backdrop")
+                    )
+                )
             )
             if beat.gen_prompt:
                 source_label = f"{source_label} + backdrop-fallback"

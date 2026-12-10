@@ -88,6 +88,8 @@
           "world_group": {"type": ["string", "null"]},
           "blender_preset": {"type": ["string", "null"]},
           "screen_texture_path": {"type": ["string", "null"]},
+          "figcraft": {"type": ["boolean", "object", "null"]},
+          "vectorcraft": {"type": ["string", "object", "array", "null"]},
           "scene": {
             "type": ["object", "null"],
             "properties": {

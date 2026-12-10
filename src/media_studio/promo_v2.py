@@ -42,6 +42,7 @@ from media_studio import (
     video,
 )
 from media_studio.craft_adapter import CraftAppAdapter
+from media_studio.effectcraft_scene_helpers import enrich_scene_craft_layers
 from media_studio.library import LIBRARY_ROOT
 from media_studio.manifest import Project
 from media_studio.promo import (
@@ -349,7 +350,9 @@ def render_promo_v2(
                     world_path = media_dir / f"{deliv_id}-world-{g_start:02d}-{g_end:02d}.mp4"
                     specs = [
                         (
-                            dict(getattr(b, "scene", None) or {}),
+                            enrich_scene_craft_layers(
+                                dict(getattr(b, "scene", None) or {}), project
+                            ),
                             float(b.duration),
                             str(getattr(b, "transition", "portal_wipe") or "portal_wipe"),
                         )
@@ -387,6 +390,8 @@ def render_promo_v2(
                 if isinstance(custom_scene, dict) and custom_scene:
                     from media_studio import effectcraft_scene
 
+                    # Inject brand palette/font defaults for figcraft and vectorcraft scene layers.
+                    enriched_scene = enrich_scene_craft_layers(custom_scene, project)
                     backdrop_path = media_dir / f"{deliv_id}-b{idx:02d}-scene.mp4"
                     c_key = compute_beat_cache_key(project, beat, idx, aspect=aspect, fps=fps)
                     force_beat = beats is not None and idx in set(beats)
@@ -395,7 +400,7 @@ def render_promo_v2(
                         shutil.copyfile(cached_clip, backdrop_path)
                     else:
                         effectcraft_scene.render_custom_scene(
-                            custom_scene,
+                            enriched_scene,
                             backdrop_path,
                             width=out_w,
                             height=out_h,

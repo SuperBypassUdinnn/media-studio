@@ -503,3 +503,201 @@ def test_engine_photocraft_variant_and_soundcraft_non_silent_bounce(tmp_path: Pa
     assert max_volume, f"volumedetect produced no measurement: {loudness.stderr}"
     measured = float(max_volume[-1].split("max_volume:")[1].strip().split()[0])
     assert measured > -40.0, f"SoundCraft master is effectively silent ({measured} dB)"
+
+
+@pytest.mark.engine
+@pytest.mark.skipif(
+    EFFECTCRAFT is None
+    or FIGCRAFT is None
+    or shutil.which("vectorcraft-cli") is None
+    or shutil.which("filmcraft-cli") is None
+    or FFMPEG is None
+    or FFPROBE is None,
+    reason="live promo v2 craft check needs effectcraft/figcraft/vectorcraft/filmcraft and ffmpeg",
+)
+def test_engine_promo_v2_figcraft_and_vectorcraft_live_render(tmp_path: Path) -> None:
+    import yaml
+
+    from media_studio.manifest import load_project
+    from media_studio.promo import PromoBeat, PromoPlan
+    from media_studio.promo_v2 import render_promo_v2
+
+    evidence = _evidence_dir(tmp_path, "promo_v2_craft")
+    root = evidence / "proj"
+    for rel in ("assets/audio", "out/video", "out/promo"):
+        (root / rel).mkdir(parents=True, exist_ok=True)
+    bgm = _sine_wav(root / "assets" / "audio" / "bgm.wav", freq=220, duration=3.0)
+    assert bgm.is_file()
+    (root / "project.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "slug": "craft-wire-smoke",
+                "title": "Craft Wire",
+                "status": "draft",
+                "deliverables": [
+                    {
+                        "id": "master-16x9",
+                        "kind": "video",
+                        "container": "mp4",
+                        "resolution": "1920x1080",
+                        "fps": 12,
+                        "duration": 2.4,
+                        "loudness_lufs": -14.0,
+                    }
+                ],
+                "brand": {
+                    "palette": {
+                        "primary": "#0B1020",
+                        "secondary": "#1E293B",
+                        "accent": "#22D3EE",
+                        "ink": "#F8FAFC",
+                    },
+                    "fonts": {"heading": "DejaVu Sans", "body": "DejaVu Sans"},
+                },
+                "assets": {"music": "assets/audio/bgm.wav"},
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    project = load_project(root)
+    plan = PromoPlan(
+        project_slug=project.slug,
+        aspects=("16:9",),
+        script="FigCraft feature card. VectorCraft portal scene.",
+        beats=(
+            PromoBeat(
+                kind="feature",
+                text="FigCraft Live Card",
+                duration=1.2,
+                figcraft={"subtitle": "Live Promo v2", "theme": "dark"},
+                vectorcraft={"portal_preset": "sparkle", "width": 240, "height": 240},
+            ),
+            PromoBeat(
+                kind="cta",
+                text="Scene Craft",
+                duration=1.2,
+                scene={
+                    "stage": {"background": "#0B1020"},
+                    "layers": [
+                        {"type": "figcraft", "title": "Scene Branded Card", "theme": "dark"},
+                        {
+                            "type": "vectorcraft",
+                            "portal_preset": "ring",
+                            "width": 240,
+                            "height": 240,
+                        },
+                    ],
+                },
+            ),
+        ),
+        estimated_gen_calls=0,
+        references=(),
+        total_duration=2.4,
+        audio_mode="bgm-only",
+        composer="v2",
+        snap_to_music=False,
+    )
+    res = render_promo_v2(
+        project,
+        plan,
+        auto=True,
+        force=True,
+        deliverables=("master-16x9",),
+        fps=12,
+    )
+    assert res.gated is False
+    out_mp4 = res.deliverables["master-16x9"]
+    assert out_mp4.is_file() and out_mp4.stat().st_size > 1000
+    stream = _ffprobe_stream(out_mp4)
+    assert stream["codec_name"] == "h264"
+    assert stream["width"] == 1920 and stream["height"] == 1080
+    for idx, ts in enumerate((0.6, 1.8)):
+        frame = evidence / f"beat{idx}.png"
+        subprocess.run(
+            [
+                str(FFMPEG),
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-ss",
+                str(ts),
+                "-i",
+                str(out_mp4),
+                "-vframes",
+                "1",
+                str(frame),
+            ],
+            check=True,
+        )
+        assert frame.is_file()
+        arr = np.asarray(Image.open(frame).convert("RGB"))
+        assert float(arr.std()) > 5.0, f"beat {idx} frame is blank"
+        # Prove the FigCraft card ink (#F8FAFC) renders brightly rather than pitch-black.
+        assert int(arr.max()) > 160, (
+            f"beat {idx} frame lacks bright card ink (max={int(arr.max())})"
+        )
+    assert _mean_abs_diff(evidence / "beat0.png", evidence / "beat1.png") > 5.0
+
+    # Also verify standalone PromoBeat.figcraft (without VectorCraft) renders a bright,
+    # centered, readable UI card over the V1 backdrop rather than black/cropped.
+    solo_root = evidence / "proj_solo"
+    for rel in ("assets/audio", "out/video", "out/promo"):
+        (solo_root / rel).mkdir(parents=True, exist_ok=True)
+    _sine_wav(solo_root / "assets" / "audio" / "bgm.wav", freq=220, duration=1.5)
+    (solo_root / "project.yaml").write_text(
+        (root / "project.yaml").read_text(encoding="utf-8").replace("2.4", "1.2"),
+        encoding="utf-8",
+    )
+    solo_res = render_promo_v2(
+        load_project(solo_root),
+        PromoPlan(
+            project_slug="craft-wire-smoke",
+            aspects=("16:9",),
+            script="Standalone FigCraft Card.",
+            beats=(
+                PromoBeat(
+                    kind="feature",
+                    text="Standalone FigCraft Card",
+                    duration=1.2,
+                    figcraft={"subtitle": "Solo V2 Card", "theme": "dark"},
+                ),
+            ),
+            estimated_gen_calls=0,
+            references=(),
+            total_duration=1.2,
+            audio_mode="bgm-only",
+            composer="v2",
+            snap_to_music=False,
+        ),
+        auto=True,
+        force=True,
+        deliverables=("master-16x9",),
+        fps=12,
+    )
+    solo_frame = evidence / "beat0_solo_figcraft.png"
+    subprocess.run(
+        [
+            str(FFMPEG),
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-ss",
+            "0.7",
+            "-i",
+            str(solo_res.deliverables["master-16x9"]),
+            "-vframes",
+            "1",
+            str(solo_frame),
+        ],
+        check=True,
+    )
+    solo_arr = np.asarray(Image.open(solo_frame).convert("RGB"))
+    assert int(solo_arr.max()) > 180, (
+        f"solo FigCraft beat rendered dark (max={int(solo_arr.max())})"
+    )
+    assert float(solo_arr.std()) > 12.0, (
+        f"solo FigCraft beat has low contrast (std={float(solo_arr.std()):.2f})"
+    )
