@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from dataclasses import replace
@@ -1450,8 +1451,9 @@ def test_render_promo_v2_dispatches_direct_figcraft_and_vectorcraft_beats(
         fig_layers.append(dict(layer))
         return fig_png
 
-    def _fake_vec(layer, _scratch, **_kw):
-        vec_layers.append(dict(layer))
+    def _fake_vec(layer, vec_scratch, **_kw):
+        beat_no = int(re.search(r"-b(\d{2})-", Path(vec_scratch).name).group(1))
+        vec_layers.append((beat_no, dict(layer)))
         return (
             '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
             '<circle cx="50" cy="50" r="40" fill="#38BDF8"/></svg>'
@@ -1517,8 +1519,15 @@ def test_render_promo_v2_dispatches_direct_figcraft_and_vectorcraft_beats(
     assert f_scene["stage"] == {"transparent": True}
     assert f_scene["layers"][0]["self_lit"] is True
     assert f_scene["layers"][0]["scale"] == [50.0, 50.0, 100.0]
-    assert [v["portal_preset"] for v in vec_layers] == ["sparkle", "ring"]
-    assert all(v["fill"] == "#38BDF8" for v in vec_layers)
+    # Beat groups render concurrently (ThreadPoolExecutor), so the cross-beat
+    # materialize_scene_svg call order is not a contract; the final assembly
+    # order is preserved by pool.map. Assert the per-beat dispatch mapping.
+    assert len(vec_layers) == 2
+    vec_by_beat = dict(vec_layers)
+    assert sorted(vec_by_beat) == [0, 1]
+    assert vec_by_beat[0]["portal_preset"] == "sparkle"
+    assert vec_by_beat[1]["portal_preset"] == "ring"
+    assert all(v["fill"] == "#38BDF8" for v in vec_by_beat.values())
     assert len(captured_media) == 1
     b0, b1 = captured_media[0]
     assert b0.overlay_path is not None and "v2_figcraft" in b0.overlay_path.name
