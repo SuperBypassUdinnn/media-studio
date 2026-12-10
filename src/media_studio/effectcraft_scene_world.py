@@ -200,6 +200,10 @@ def _rewrite_beat_commands(
                 params["layer"] = rename_map.get(params["layer"], params["layer"])
             if "layers" in params and isinstance(params["layers"], list):
                 params["layers"] = [rename_map.get(str(x), str(x)) for x in params["layers"]]
+            if cmd_id == "keys.select" and isinstance(params.get("keys"), list):
+                for entry in params["keys"]:
+                    if isinstance(entry, dict) and isinstance(entry.get("layer"), str):
+                        entry["layer"] = rename_map.get(entry["layer"], entry["layer"])
 
         if cmd_id == "prop.addKey" and "time" in params:
             # Keyframe timestamps stay in layer-local beat seconds (0..beat_dur).
@@ -327,6 +331,7 @@ def build_continuous_world_commands(
         # comp time (layer-local key + cursor). Keys already stay layer-local
         # because _rewrite_beat_commands no longer offsets prop.addKey.
         camera_layer_name: str | None = None
+        last_select_was_cam = False
         beat_out: list[dict[str, Any]] = []
         for cmd in rewritten:
             cmd_id = cmd["id"]
@@ -346,7 +351,68 @@ def build_continuous_world_commands(
                 key["params"]["time"] = round(float(params["time"]) + cursor, 4)
                 world_cam_keys.append(key)
                 continue
+            if (
+                cmd_id == "keys.select"
+                and camera_layer_name
+                and isinstance(params.get("keys"), list)
+            ):
+                cam_entries: list[dict[str, Any]] = []
+                other_entries: list[Any] = []
+                for entry in params["keys"]:
+                    if isinstance(entry, dict) and entry.get("layer") == camera_layer_name:
+                        remapped = dict(entry)
+                        remapped["layer"] = "__WorldCam"
+                        remapped["time"] = round(float(entry["time"]) + cursor, 4)
+                        cam_entries.append(remapped)
+                    else:
+                        other_entries.append(entry)
+                if cam_entries:
+                    cam_sel = copy.deepcopy(cmd)
+                    cam_sel["params"] = {**copy.deepcopy(params), "keys": cam_entries}
+                    world_cam_keys.append(cam_sel)
+                    last_select_was_cam = not other_entries
+                    if not other_entries:
+                        continue
+                    params["keys"] = other_entries
+                else:
+                    last_select_was_cam = False
+            elif cmd_id == "keys.interpolation":
+                if last_select_was_cam:
+                    world_cam_keys.append(copy.deepcopy(cmd))
+                    last_select_was_cam = False
+                    continue
+                last_select_was_cam = False
+            elif (
+                cmd_id == "keys.setEase"
+                and camera_layer_name
+                and params.get("layer") == camera_layer_name
+            ):
+                ease_cmd = copy.deepcopy(cmd)
+                ease_cmd["params"] = copy.deepcopy(params)
+                ease_cmd["params"]["layer"] = "__WorldCam"
+                ease_cmd["params"]["time"] = round(float(params["time"]) + cursor, 4)
+                world_cam_keys.append(ease_cmd)
+                continue
             beat_out.append(cmd)
+
+        # A suppressed per-beat camera must not survive in any layer.timing
+        # command: the timing rows were built for the beat-local layer list
+        # before the camera layer was removed above.
+        if camera_layer_name:
+            timed_out: list[dict[str, Any]] = []
+            for cmd in beat_out:
+                if cmd["id"] == "layer.timing":
+                    kept = [
+                        str(name)
+                        for name in (cmd.get("params", {}).get("layers") or [])
+                        if str(name) != camera_layer_name
+                    ]
+                    if not kept:
+                        continue
+                    cmd.setdefault("params", {})["layers"] = kept
+                timed_out.append(cmd)
+            beat_out = timed_out
+
         cmds.extend(beat_out)
 
         if idx > 0:

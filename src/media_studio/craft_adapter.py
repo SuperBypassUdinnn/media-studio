@@ -40,6 +40,7 @@ class CraftCliDialect:
     mcp_connect_flag: str = "--connect"
     supports_safe_mode: bool = False
     supports_no_system_fonts: bool = False
+    extra_before_output: bool = False
 
 
 @dataclass(frozen=True)
@@ -54,11 +55,31 @@ class CraftCommandResult:
     parsed: Any = None
 
 
-def _mk(a: str, fmt: str, suf: str | None, fl: str = "", c: str = "--connect") -> CraftCliDialect:
+def _mk(
+    a: str,
+    fmt: str,
+    suf: str | None,
+    fl: str = "",
+    c: str = "--connect",
+    *,
+    extra_before_output: bool = False,
+) -> CraftCliDialect:
     r = None if "nr" in fl else ("--read-root" if "sr" in fl else "--automation-read-root")
     w = None if "nr" in fl else ("--write-root" if "sr" in fl else "--automation-write-root")
     cmds = ("commands", "--json") if "j" in fl else ("commands",)
-    return CraftCliDialect(a, f"{a}-cli", fmt, suf, cmds, r, w, c, "sf" in fl, "nf" in fl)
+    return CraftCliDialect(
+        a,
+        f"{a}-cli",
+        fmt,
+        suf,
+        cmds,
+        r,
+        w,
+        c,
+        "sf" in fl,
+        "nf" in fl,
+        extra_before_output,
+    )
 
 
 CRAFT_DIALECTS: dict[str, CraftCliDialect] = {
@@ -66,7 +87,7 @@ CRAFT_DIALECTS: dict[str, CraftCliDialect] = {
     "figcraft": _mk("figcraft", "figcraft_run", ".figcraft", "j,nf", "--attach"),
     "vectorcraft": _mk("vectorcraft", "vectorcraft_cmds", ".vcraft", "sf"),
     "photocraft": _mk("photocraft", "photocraft_run", ".pcraft", "j", "--bridge"),
-    "designcraft": _mk("designcraft", "designcraft_cmd", ".designcraft"),
+    "designcraft": _mk("designcraft", "designcraft_cmd", ".designcraft", extra_before_output=True),
     "materialcraft": _mk("materialcraft", "material_positional", ".sbs", "sr", "--bridge"),
     "texturecraft": _mk("texturecraft", "material_positional", ".tcraft", "sr", "--bridge"),
     "anicraft": _mk("anicraft", "anicraft_json_array", ".anicraft", "", "--bridge"),
@@ -292,6 +313,10 @@ class CraftAppAdapter:
         out_fl = _OUT_FLAGS.get(fmt) or ("--export" if fmt.endswith(("_cmds", "_cmd")) else None)
         if out_s and not out_fl:
             raise CraftError(f"{d.app} run does not accept output_path; use an export command")
+        if out_s and d.extra_before_output:
+            argv.extend(extra_args)
+            _opt(argv, out_fl or "", out_s)
+            return argv
         _opt(argv, out_fl or "", out_s)
         return [*argv, *extra_args]
 

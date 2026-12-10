@@ -50,18 +50,21 @@ def _ease_progress(u: float, ease: str) -> float:
 def _ease_endpoints(ease: str) -> list[tuple[str, float, int]]:
     """Return ``(side, speed, influence)`` endpoint easing for a Bezier segment.
 
-    ``expo_out`` eases the out side, ``expo_in`` the in side, and ``speed_ramp``
-    symmetrically eases both ends while preserving continuous mid-beat velocity.
+    In EffectCraft, ``side="out"`` belongs to the segment start key (``t0``) and
+    ``side="in"`` belongs to the segment end key (``t1``). Thus ``expo_out``
+    decelerates smoothly into ``t1`` (``in`` at ``t1``), ``expo_in`` departs
+    gently out of ``t0`` (``out`` at ``t0``), and ``speed_ramp`` / ``expo_in_out``
+    ease both interior handles.
     """
 
     if ease == "expo_out":
-        return [("out", 55.0, 82)]
-    if ease == "expo_in":
         return [("in", 55.0, 82)]
+    if ease == "expo_in":
+        return [("out", 55.0, 82)]
     if ease == "speed_ramp":
-        return [("in", 25.0, 65), ("out", 25.0, 65)]
+        return [("out", 25.0, 65), ("in", 25.0, 65)]
     if ease == "expo_in_out":
-        return [("in", 55.0, 82), ("out", 55.0, 82)]
+        return [("out", 55.0, 82), ("in", 55.0, 82)]
     return []
 
 
@@ -170,9 +173,9 @@ def _emit_segment_samples(
         {
             "id": "keys.select",
             "params": {
-                "layer": layer_name,
-                "path": prop_path,
-                "times": keys_times,
+                "keys": [
+                    {"layer": layer_name, "path": prop_path, "time": time} for time in keys_times
+                ],
             },
         }
     )
@@ -180,8 +183,6 @@ def _emit_segment_samples(
         {
             "id": "keys.interpolation",
             "params": {
-                "layer": layer_name,
-                "path": prop_path,
                 "interpolation": "continuousBezier" if multi_segment else "bezier",
             },
         }
@@ -193,7 +194,7 @@ def _emit_segment_samples(
                 "params": {
                     "layer": layer_name,
                     "path": prop_path,
-                    "time": keys_times[0] if side == "in" else keys_times[-1],
+                    "time": keys_times[0] if side == "out" else keys_times[-1],
                     "side": side,
                     "speed": speed,
                     "influence": influence,

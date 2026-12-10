@@ -259,11 +259,15 @@ def test_build_run_argv_all_dialects(tmp_path):
     assert "--cmd" in pc_argv
     assert "--out" in pc_argv
 
-    dc_argv = CraftAppAdapter("designcraft").build_run_argv(cmds, input_path=inp, output_path=out)
+    dc_argv = CraftAppAdapter("designcraft").build_run_argv(
+        cmds, input_path=inp, output_path=out, extra_args=["--scale", "2.0"]
+    )
     assert dc_argv[1:4] == ["run", "--in", str(inp)]
     assert "--cmd" in dc_argv
     assert 'op.run={"gain": 0.5}' in dc_argv
-    assert dc_argv[-2:] == ["--export", str(out)]
+    # DesignCraft export options apply to the exports that follow them.
+    assert dc_argv.index("--scale") < dc_argv.index("--export")
+    assert dc_argv[-1] == str(out)
 
     mc_argv = CraftAppAdapter("materialcraft").build_run_argv(cmds, input_path=inp, output_path=out)
     assert mc_argv[1:4] == ["run", str(inp), "op.run"]

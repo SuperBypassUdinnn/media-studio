@@ -16,7 +16,6 @@ import subprocess
 from pathlib import Path
 from xml.etree import ElementTree
 
-from .design import FONT_ROLES, DesignError, load_template
 from .fonts import _inkscape_environment
 from .manifest import Project
 
@@ -52,6 +51,8 @@ def text_elements(svg_text: str) -> list[dict[str, object]]:
 
 def relative_luminance(colour: str) -> float:
     """WCAG relative luminance of ``#rrggbb`` or ``#rrggbbaa``."""
+
+    from .design import DesignError
 
     text = colour.strip().lstrip("#")
     if len(text) not in (6, 8):
@@ -234,6 +235,8 @@ def contact_sheet(project: Project, variants: tuple[dict[str, object], ...]) -> 
 
 def validate_design(project: Project) -> list[str]:
     """Problems a manifest can have before anything is rendered."""
+
+    from .design import FONT_ROLES, DesignError, load_template
 
     if project.design is None:
         return []

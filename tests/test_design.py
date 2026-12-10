@@ -7,7 +7,9 @@ the report publishes, so a passing test means the geometry and contrast were act
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -424,3 +426,20 @@ def test_cli_fonts_search_and_specimen(tmp_path: Path, capsys: pytest.CaptureFix
     root = build_project(tmp_path)
     assert main(["fonts", "specimen", str(root), "--text", "Kerja Rapi", "--query", "dejavu"]) == 0
     assert "font-specimen.png" in capsys.readouterr().out
+
+
+def test_design_checks_imports_before_design_facade() -> None:
+    """The checks module imports on its own without a circular dependency."""
+
+    repo_root = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "PYTHONPATH": str(repo_root / "src")}
+    probe = "import media_studio.design_checks as dc; print(dc.relative_luminance('#000000'))"
+    result = subprocess.run(
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "0.0"
