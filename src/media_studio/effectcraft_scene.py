@@ -24,7 +24,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from media_studio import figcraft, svg_acquire, vectorcraft
+from media_studio import figcraft, stage_3d_devices, svg_acquire, vectorcraft
 from media_studio.effectcraft import EffectCraftError, EffectCraftRunner
 from media_studio.effectcraft_scene_helpers import (
     animate_prop_commands,
@@ -42,8 +42,7 @@ from media_studio.effectcraft_scene_text import (
     scale_anim_for_dpr,
     text_3d_and_animator_commands,
 )
-from media_studio.stage_3d import Stage3DSpec, render_3d_stage_still
-from media_studio.stage_3d_devices import DEVICE_RIG_PRESETS
+from media_studio.stage_3d import render_3d_stage_still
 
 SUPPORTED_LAYER_TYPES = frozenset(
     {
@@ -234,22 +233,12 @@ def build_custom_scene_commands(
             cmds.append({"id": "layer.newText", "params": text_params})
         elif ltype == "blender_3d":
             dpr = 1.0
-            preset = str(layer.get("preset") or "curved-phone-ui")
-            if preset not in DEVICE_RIG_PRESETS:
-                continue
-            model_path = layer.get("model_path")
-            screen_texture_path = layer.get("screen_texture_path")
-            spec = Stage3DSpec(
-                model_path=Path(model_path) if model_path else None,
-                preset_geometry=preset,
-                screen_texture_path=Path(screen_texture_path) if screen_texture_path else None,
-                primary_color=str(layer.get("primary_color", "#080B11")),
-                accent_color=str(layer.get("accent_color", "#F59E0B")),
-                product_rotation_deg=float(layer.get("product_rotation_deg", 0.0)),
+            asset_path = stage_3d_devices.materialize_scene_layer(
+                layer, scratch_dir, width, height, base_dir, idx, render_3d_stage_still
             )
-            scratch_png = scratch_dir / f"blender3d_{idx:02d}.png"
-            render_3d_stage_still(spec, scratch_png, width=width, height=height)
-            name, card_cmds = import_media_file_commands(scratch_png, layer, scratch_dir, index=idx)
+            if asset_path is None:
+                continue
+            name, card_cmds = import_media_file_commands(asset_path, layer, scratch_dir, index=idx)
             cmds.extend(card_cmds)
         else:
             continue

@@ -127,6 +127,45 @@ def test_build_custom_scene_commands_blender_3d_layer_imports_rendered_png(
     assert "blender3d_00.png" in import_cmds[0]["params"]["paths"][0]
 
 
+def test_build_custom_scene_commands_blender_3d_resolves_relative_paths_against_base_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import media_studio.effectcraft_scene as es
+
+    seen_specs: list[object] = []
+
+    def fake_render(spec, output_png, *, width=1920, height=1080, matte_png=None) -> None:
+        seen_specs.append(spec)
+        Path(output_png).write_bytes(b"\x89PNG-rendered-dummy")
+
+    monkeypatch.setattr(es, "render_3d_stage_still", fake_render)
+
+    spec = {
+        "stage": {"background": "#080B11"},
+        "layers": [
+            {
+                "type": "blender_3d",
+                "preset": "curved-phone-ui",
+                "screen_texture_path": "assets/ui_screen.png",
+                "model_path": "assets/custom_phone.glb",
+            }
+        ],
+    }
+    es.build_custom_scene_commands(
+        spec,
+        width=1920,
+        height=1080,
+        duration=3.0,
+        fps=60.0,
+        scratch=tmp_path / "s",
+        base_dir=tmp_path / "project",
+    )
+    assert len(seen_specs) == 1
+    captured = seen_specs[0]
+    assert captured.screen_texture_path == tmp_path / "project" / "assets/ui_screen.png"
+    assert captured.model_path == tmp_path / "project" / "assets/custom_phone.glb"
+
+
 @pytest.mark.skipif(shutil.which("effectcraft-cli") is None, reason="effectcraft-cli not installed")
 def test_live_render_custom_scene_frame_creates_png(tmp_path: Path) -> None:
     card = tmp_path / "ui_card.png"

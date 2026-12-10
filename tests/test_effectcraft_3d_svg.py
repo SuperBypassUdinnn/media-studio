@@ -571,3 +571,36 @@ def test_build_blender_stage_script_luxury_flacon_preserves_eevee_and_bokeh():
     assert "scene.render.engine = 'BLENDER_EEVEE'" in script
     assert "bpy.ops.mesh.primitive_ico_sphere_add" in script
     assert "WarmBokeh" in script
+    assert "ReflectiveFloor" in script
+    assert "Pedestal" in script
+    assert "PlaqueSpot" in script
+
+
+def test_build_blender_stage_script_device_rigs_omit_floor_enable_denoising_and_clean_glass(
+    tmp_path: Path,
+):
+    screen_png = tmp_path / "screen.png"
+    screen_png.write_bytes(b"\x89PNG")
+    for preset in ("curved-phone-ui", "glass-laptop-slab", "refractive-lens-orbs"):
+        spec = Stage3DSpec(
+            model_path=None,
+            preset_geometry=preset,
+            screen_texture_path=screen_png if preset != "refractive-lens-orbs" else None,
+        )
+        script = build_blender_stage_script(spec)
+        assert "ReflectiveFloor" not in script
+        assert "Pedestal" not in script
+        assert "PlaqueSpot" not in script
+        assert "scene.cycles.use_denoising = True" in script
+        assert "bsdf_glass.inputs['Roughness'].default_value = 0.01" in script
+        assert "bsdf_glass.inputs['Transmission Weight'].default_value = 1.0" in script
+
+    phone_script = build_blender_stage_script(
+        Stage3DSpec(
+            model_path=None,
+            preset_geometry="curved-phone-ui",
+            screen_texture_path=screen_png,
+        )
+    )
+    assert "bsdf_scr.inputs['Emission Strength'].default_value = 1.6" in phone_script
+    assert "target.location = (0.0, 0.0, 0.72)" in phone_script

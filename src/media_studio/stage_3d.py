@@ -28,6 +28,7 @@ from media_studio import blender
 from media_studio.stage_3d_devices import (
     DEVICE_RIG_PRESETS,
     build_device_rig_snippet,
+    build_environment_material_block,
     build_flacon_rig_snippet,
 )
 
@@ -59,9 +60,10 @@ def build_blender_stage_script(spec: Stage3DSpec, *, frames: int | None = None) 
     primary_hex = spec.primary_color.lstrip("#")
     accent_hex = spec.accent_color.lstrip("#")
 
+    is_device_rig = spec.preset_geometry in DEVICE_RIG_PRESETS
     product_geometry_snippet = (
         build_device_rig_snippet(spec.preset_geometry, spec.screen_texture_path)
-        if spec.model_path is None and spec.preset_geometry in DEVICE_RIG_PRESETS
+        if spec.model_path is None and is_device_rig
         else build_flacon_rig_snippet()
     )
 
@@ -209,6 +211,100 @@ for h_x in (-4.8, -3.4, -2.0, 2.0, 3.4, 4.8):
     bpy.context.active_object.data.materials.append(bokeh_mat)
 """
 
+    floor_snippet = ""
+    pedestal_snippet = ""
+    plaque_spot_snippet = ""
+    if not is_device_rig:
+        floor_snippet = """
+bpy.ops.mesh.primitive_plane_add(size=30.0, location=(0, 0, 0))
+floor = bpy.context.active_object
+floor.name = "ReflectiveFloor"
+floor.data.materials.append(floor_mat)
+"""
+        pedestal_snippet = """
+# Pedestal
+bpy.ops.mesh.primitive_cylinder_add(vertices=64, radius=0.68, depth=0.20, location=(0, 0, 0.10))
+ped = bpy.context.active_object
+ped.name = "Pedestal"
+ped.data.materials.append(ped_mat)
+bpy.ops.object.shade_smooth()
+ped_bev = ped.modifiers.new("Bevel", type='BEVEL')
+ped_bev.width = 0.02
+ped_bev.segments = 4
+"""
+        plaque_spot_snippet = """
+# Plaque Soft Focused Key Spot
+plaque_spot = bpy.data.lights.new("PlaqueSpot", type='SPOT')
+plaque_spot.energy = 450.0
+plaque_spot.spot_size = math.radians(28.0)
+plaque_spot.color = (1.0, 0.94, 0.86)
+plaque_spot_obj = bpy.data.objects.new("PlaqueSpot", plaque_spot)
+plaque_spot_obj.location = (0.5, -2.4, 1.1)
+scene.collection.objects.link(plaque_spot_obj)
+plaque_spot_track = plaque_spot_obj.constraints.new(type='TRACK_TO')
+plaque_spot_track.target = hero_obj
+plaque_spot_track.track_axis = 'TRACK_NEGATIVE_Z'
+plaque_spot_track.up_axis = 'UP_Y'
+"""
+
+    typo_lights_snippet = ""
+    if not is_device_rig or typo_snippet:
+        typo_lights_snippet = f"""
+# Dynamic Target for 3D Typography Lighting
+typo_target = bpy.data.objects.new("TypoTarget", None)
+scene.collection.objects.link(typo_target)
+typo_target.location = ({tx_pos}, {ty_pos}, {tz_pos})
+
+# 3D Text Extrusion Side-Depth Accent Light
+text_light = bpy.data.lights.new("TextExtrudeLight", type='SPOT')
+text_light.energy = 580.0
+text_light.spot_size = math.radians(65.0)
+text_light.color = (1.0, 0.86, 0.45)
+text_light_obj = bpy.data.objects.new("TextExtrudeLight", text_light)
+text_light_obj.location = (2.2, -1.2, 2.0)
+scene.collection.objects.link(text_light_obj)
+text_light_track = text_light_obj.constraints.new(type='TRACK_TO')
+text_light_track.target = typo_target
+text_light_track.track_axis = 'TRACK_NEGATIVE_Z'
+text_light_track.up_axis = 'UP_Y'
+
+# Dedicated Front Key Spot for 3D Typography
+typo_key = bpy.data.lights.new("TypoKeySpot", type='SPOT')
+typo_key.energy = 680.0
+typo_key.spot_size = math.radians(55.0)
+typo_key.color = (1.0, 0.94, 0.85)
+typo_key_obj = bpy.data.objects.new("TypoKeySpot", typo_key)
+typo_key_obj.location = (0.0, -3.2, 2.4)
+scene.collection.objects.link(typo_key_obj)
+typo_tr = typo_key_obj.constraints.new(type='TRACK_TO')
+typo_tr.target = typo_target
+typo_tr.track_axis = 'TRACK_NEGATIVE_Z'
+typo_tr.up_axis = 'UP_Y'
+"""
+
+    device_target_z = (
+        {"curved-phone-ui": 0.72, "glass-laptop-slab": 0.52, "refractive-lens-orbs": 0.65}.get(
+            spec.preset_geometry, 0.72
+        )
+        if is_device_rig
+        else None
+    )
+    tz_ecu = target_z_override or device_target_z or 0.95
+    tz_cu = target_z_override or device_target_z or 0.85
+    tz_ws = target_z_override or device_target_z or 0.75
+    tz_ms = target_z_override or device_target_z or 0.95
+    strip_l_cfg = (220.0, (0.92, 0.96, 1.0)) if is_device_rig else (260.0, (1.0, 0.95, 0.90))
+    strip_r_cfg = (260.0, (1.0, 0.95, 0.88)) if is_device_rig else (320.0, (1.0, 0.82, 0.35))
+    rim_cfg = (
+        (("RimL", -1.4, 650.0, (0.82, 0.90, 1.0)), ("RimR", 1.4, 750.0, (1.0, 0.92, 0.78)))
+        if is_device_rig
+        else (("RimL", -1.4, 1400.0, (1.0, 0.84, 0.42)), ("RimR", 1.4, 1600.0, (1.0, 0.84, 0.42)))
+    )
+
+    # Non-device studio environment materials (omitted for DEVICE_RIG_PRESETS
+    # so device rigs render with a true transparent RGBA background).
+    env_mat_snippet = build_environment_material_block() if not is_device_rig else ""
+
     return f"""\
 import bpy
 import math
@@ -217,11 +313,14 @@ from pathlib import Path
 # Reset scene
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
-if {spec.preset_geometry in DEVICE_RIG_PRESETS}:
+if {is_device_rig}:
     # Cycles GPU device-rig path (curved-phone-ui, glass-laptop-slab, refractive-lens-orbs).
     scene.render.engine = 'CYCLES'
     scene.cycles.samples = 48
-    scene.cycles.use_denoising = False
+    try:
+        scene.cycles.use_denoising = True
+    except Exception:
+        pass
     try:
         bpy.context.preferences.addons['cycles'].preferences.compute_device_type = 'CUDA'
         scene.cycles.device = 'GPU'
@@ -284,40 +383,9 @@ if bsdf_e:
     bsdf_e.inputs['Base Color'].default_value = (0.005, 0.005, 0.008, 1.0)
     bsdf_e.inputs['Roughness'].default_value = 0.2
 
-# Dark Slate Pedestal Material
-ped_mat = bpy.data.materials.new("PedestalChrome")
-ped_mat.use_nodes = True
-bsdf_p = ped_mat.node_tree.nodes.get("Principled BSDF")
-if bsdf_p:
-    bsdf_p.inputs['Base Color'].default_value = (0.10, 0.12, 0.16, 1.0)
-    bsdf_p.inputs['Metallic'].default_value = 0.95
-    bsdf_p.inputs['Roughness'].default_value = 0.06
-
-# High-Gloss Dark Marble Floor Material
-floor_mat = bpy.data.materials.new("Floor")
-floor_mat.use_nodes = True
-bsdf_fl = floor_mat.node_tree.nodes.get("Principled BSDF")
-if bsdf_fl:
-    bsdf_fl.inputs['Base Color'].default_value = (0.010, 0.012, 0.018, 1.0)
-    bsdf_fl.inputs['Roughness'].default_value = 0.04
-    bsdf_fl.inputs['Metallic'].default_value = 0.2
-
-# Warm Golden Bokeh Lights Material
-bokeh_mat = bpy.data.materials.new("WarmBokeh")
-bokeh_mat.use_nodes = True
-bsdf_bk = bokeh_mat.node_tree.nodes.get("Principled BSDF")
-if bsdf_bk:
-    bsdf_bk.inputs['Base Color'].default_value = (1.0, 0.65, 0.18, 1.0)
-    if 'Emission Color' in bsdf_bk.inputs:
-        bsdf_bk.inputs['Emission Color'].default_value = (1.0, 0.65, 0.18, 1.0)
-        bsdf_bk.inputs['Emission Strength'].default_value = 5.5
-
 # 3. Environment & CinemaDrop V-Corridor Bokeh Strings
-bpy.ops.mesh.primitive_plane_add(size=30.0, location=(0, 0, 0))
-floor = bpy.context.active_object
-floor.name = "ReflectiveFloor"
-floor.data.materials.append(floor_mat)
-
+{env_mat_snippet}
+{floor_snippet}
 {bokeh_snippet}
 
 # 4. Product Assembly Root (Synchronizes 3D rotation of product, plaque, and 3D text)
@@ -325,15 +393,7 @@ floor.data.materials.append(floor_mat)
 
 {typo_snippet}
 
-# Pedestal
-bpy.ops.mesh.primitive_cylinder_add(vertices=64, radius=0.68, depth=0.20, location=(0, 0, 0.10))
-ped = bpy.context.active_object
-ped.name = "Pedestal"
-ped.data.materials.append(ped_mat)
-bpy.ops.object.shade_smooth()
-ped_bev = ped.modifiers.new("Bevel", type='BEVEL')
-ped_bev.width = 0.02
-ped_bev.segments = 4
+{pedestal_snippet}
 
 # Static 3D Product Angle for Stills
 root_obj.rotation_euler = (0.0, 0.0, math.radians({spec.product_rotation_deg}))
@@ -341,25 +401,32 @@ root_obj.rotation_euler = (0.0, 0.0, math.radians({spec.product_rotation_deg}))
 # 5. Camera & Dynamic Aim Target
 target = bpy.data.objects.new("LookTarget", None)
 scene.collection.objects.link(target)
-target.location = ({target_x}, 0.0, 0.95)
+target.location = ({target_x}, 0.0, {tz_ms})
 
 if '{spec.shot_scale}' == 'ECU':
-    target.location = ({target_x}, 0.0, {target_z_override or 0.95})
+    target.location = ({target_x}, 0.0, {tz_ecu})
     cam_loc = (0.0, -2.5, 1.10)
 elif '{spec.shot_scale}' == 'CU':
-    target.location = ({target_x}, 0.0, {target_z_override or 0.85})
+    target.location = ({target_x}, 0.0, {tz_cu})
     cam_loc = (0.0, -3.4, 1.15)
 elif '{spec.shot_scale}' == 'WS':
-    target.location = ({target_x}, 0.0, {target_z_override or 0.75})
+    target.location = ({target_x}, 0.0, {tz_ws})
     cam_loc = (0.0, -5.8, 1.15)
 else:  # MS
-    target.location = ({target_x}, 0.0, {target_z_override or 0.95})
+    target.location = ({target_x}, 0.0, {tz_ms})
     cam_loc = (0.0, -4.8, 1.25)
 
 if '{spec.camera_angle}' == 'low-hero':
     cam_loc = (cam_loc[0], cam_loc[1] * 0.95, cam_loc[2] * 0.70)
 elif '{spec.camera_angle}' == 'high-zenith':
     cam_loc = (cam_loc[0], cam_loc[1] * 0.75, cam_loc[2] * 1.8)
+
+if {is_device_rig}:
+    cam_loc = (
+        cam_loc[0],
+        cam_loc[1] * 1.45,
+        1.25 if '{spec.preset_geometry}' == 'glass-laptop-slab' else cam_loc[2],
+    )
 
 cam_data = bpy.data.cameras.new("CinematicCamera")
 cam_data.lens = {spec.focal_length_mm}
@@ -378,77 +445,34 @@ track.track_axis = 'TRACK_NEGATIVE_Z'
 track.up_axis = 'UP_Y'
 {anim_snippet}
 
-# 6. Chiaroscuro Studio Lighting (Side Grazing Strips + Plaque Spot + Dynamic 3D Typo Spots)
+# 6. Chiaroscuro Studio Lighting (Side Grazing Strips + Optional Plaque/3D Typo Spots)
 strip_l = bpy.data.lights.new("StripL", type='AREA')
-strip_l.energy = 260.0
+strip_l.energy = {strip_l_cfg[0]}
 strip_l.size = 0.18
 strip_l.size_y = 2.6
-strip_l.color = (1.0, 0.95, 0.90)
+strip_l.color = {strip_l_cfg[1]!r}
 strip_l_obj = bpy.data.objects.new("StripL", strip_l)
 strip_l_obj.location = (-2.2, -0.4, 1.0)
 strip_l_obj.rotation_euler = (math.radians(80.0), 0.0, math.radians(-75.0))
 scene.collection.objects.link(strip_l_obj)
 
 strip_r = bpy.data.lights.new("StripR", type='AREA')
-strip_r.energy = 320.0
+strip_r.energy = {strip_r_cfg[0]}
 strip_r.size = 0.18
 strip_r.size_y = 2.6
-strip_r.color = (1.0, 0.82, 0.35)
+strip_r.color = {strip_r_cfg[1]!r}
 strip_r_obj = bpy.data.objects.new("StripR", strip_r)
 strip_r_obj.location = (2.2, -0.4, 1.0)
 strip_r_obj.rotation_euler = (math.radians(80.0), 0.0, math.radians(75.0))
 scene.collection.objects.link(strip_r_obj)
-
-# Plaque Soft Focused Key Spot
-plaque_spot = bpy.data.lights.new("PlaqueSpot", type='SPOT')
-plaque_spot.energy = 450.0
-plaque_spot.spot_size = math.radians(28.0)
-plaque_spot.color = (1.0, 0.94, 0.86)
-plaque_spot_obj = bpy.data.objects.new("PlaqueSpot", plaque_spot)
-plaque_spot_obj.location = (0.5, -2.4, 1.1)
-scene.collection.objects.link(plaque_spot_obj)
-plaque_spot_track = plaque_spot_obj.constraints.new(type='TRACK_TO')
-plaque_spot_track.target = hero_obj
-plaque_spot_track.track_axis = 'TRACK_NEGATIVE_Z'
-plaque_spot_track.up_axis = 'UP_Y'
-
-# Dynamic Target for 3D Typography Lighting
-typo_target = bpy.data.objects.new("TypoTarget", None)
-scene.collection.objects.link(typo_target)
-typo_target.location = ({tx_pos}, {ty_pos}, {tz_pos})
-
-# 3D Text Extrusion Side-Depth Accent Light
-text_light = bpy.data.lights.new("TextExtrudeLight", type='SPOT')
-text_light.energy = 580.0
-text_light.spot_size = math.radians(65.0)
-text_light.color = (1.0, 0.86, 0.45)
-text_light_obj = bpy.data.objects.new("TextExtrudeLight", text_light)
-text_light_obj.location = (2.2, -1.2, 2.0)
-scene.collection.objects.link(text_light_obj)
-text_light_track = text_light_obj.constraints.new(type='TRACK_TO')
-text_light_track.target = typo_target
-text_light_track.track_axis = 'TRACK_NEGATIVE_Z'
-text_light_track.up_axis = 'UP_Y'
-
-# Dedicated Front Key Spot for 3D Typography
-typo_key = bpy.data.lights.new("TypoKeySpot", type='SPOT')
-typo_key.energy = 680.0
-typo_key.spot_size = math.radians(55.0)
-typo_key.color = (1.0, 0.94, 0.85)
-typo_key_obj = bpy.data.objects.new("TypoKeySpot", typo_key)
-typo_key_obj.location = (0.0, -3.2, 2.4)
-scene.collection.objects.link(typo_key_obj)
-typo_tr = typo_key_obj.constraints.new(type='TRACK_TO')
-typo_tr.target = typo_target
-typo_tr.track_axis = 'TRACK_NEGATIVE_Z'
-typo_tr.up_axis = 'UP_Y'
-
-# Twin Golden Silhouette Rim Spots (CinemaDrop style)
-for r_name, r_x, r_en in (("RimL", -1.4, 1400.0), ("RimR", 1.4, 1600.0)):
+{plaque_spot_snippet}
+{typo_lights_snippet}
+# Twin Silhouette Rim Spots
+for r_name, r_x, r_en, r_col in {rim_cfg!r}:
     rim = bpy.data.lights.new(r_name, type='SPOT')
     rim.energy = r_en
     rim.spot_size = math.radians(55.0)
-    rim.color = (1.0, 0.84, 0.42)
+    rim.color = r_col
     rim_obj = bpy.data.objects.new(r_name, rim)
     rim_obj.location = (r_x, 2.0, 2.0)
     scene.collection.objects.link(rim_obj)
