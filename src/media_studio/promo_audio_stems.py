@@ -24,14 +24,20 @@ Key Components
 
 from __future__ import annotations
 
+import logging
+import re
 import subprocess
 from pathlib import Path
 
+from media_studio import soundcraft
+from media_studio.craft_adapter import CraftError
 from media_studio.library import LIBRARY_ROOT
 from media_studio.promo_music_sfx import PromoMusicSfxError, _resolve_cue_file
 from media_studio.sfx import SfxCue
 
-__all__ = ["render_bgm_stem", "render_sfx_stem"]
+logger = logging.getLogger(__name__)
+
+__all__ = ["bounce_soundcraft_master", "render_bgm_stem", "render_sfx_stem"]
 
 
 def _run(cmd: list[str]) -> None:
@@ -197,3 +203,113 @@ def render_sfx_stem(
         ]
     )
     return output
+
+
+def _is_non_silent_wav(path: Path) -> bool:
+    """Return True when ``path`` is a non-silent WAV.
+
+    Uses ``ffmpeg -af volumedetect`` and treats the file as non-silent when
+    ``max_volume > -60.0 dB``; falls back to a wave RMS > 1e-4 check when the
+    volumedetect parse fails.
+    """
+
+    try:
+        proc = subprocess.run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-nostats",
+                "-i",
+                str(path),
+                "-af",
+                "volumedetect",
+                "-f",
+                "null",
+                "-",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        text = proc.stdout + proc.stderr
+        m = re.search(r"max_volume:\s*([-\d.]+)\s*dB", text)
+        if m:
+            return float(m.group(1)) > -60.0
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    try:
+        import wave
+
+        with wave.open(str(path), "rb") as w:
+            frames = w.readframes(min(w.getnframes(), 48000))
+        if not frames:
+            return False
+        sample_width = w.getsampwidth()
+        if sample_width == 2:
+            import struct
+
+            count = len(frames) // 2
+            samples = struct.unpack(f"<{count}h", frames) if count else ()
+            rms = (sum(s * s for s in samples) / len(samples)) ** 0.5 / 32768.0 if samples else 0.0
+            return rms > 1e-4
+    except (OSError, EOFError, struct.error, ImportError):
+        pass
+    return False
+
+
+def _wav_valid(path: Path | None) -> bool:
+    """Return True when ``path`` exists, is larger than 1000 bytes, and is non-silent."""
+
+    if path is None:
+        return False
+    p = Path(path)
+    try:
+        if not p.is_file() or p.stat().st_size <= 1000:
+            return False
+    except OSError:
+        return False
+    return _is_non_silent_wav(p)
+
+
+def bounce_soundcraft_master(
+    spec: soundcraft.SoundCraftMixSpec,
+    *,
+    session_path: Path | None = None,
+    master_wav_path: Path | None = None,
+    stems_dir: Path | None = None,
+    adapter=None,
+    fallback_master: Path | None = None,
+) -> tuple[Path, str]:
+    """Bounce a SoundCraft master mix, falling back to the ffmpeg master on failure.
+
+    Calls ``soundcraft.build_and_bounce_mix`` with ``session_path``,
+    ``master_wav_path``, ``stems_dir`` and ``adapter``. When SoundCraft is
+    available and produces a valid, non-silent master WAV larger than 1000 bytes,
+    returns ``(master_wav_path, "soundcraft")``. On any ``CraftError``/exception,
+    missing file, or silent WAV, falls back cleanly to ``(fallback_master, "ffmpeg")``.
+    """
+
+    active = adapter or soundcraft.CraftAppAdapter("soundcraft")
+    if master_wav_path is not None:
+        master_wav_path = Path(master_wav_path)
+    if fallback_master is not None:
+        fallback_master = Path(fallback_master)
+
+    if active.is_available():
+        try:
+            soundcraft.build_and_bounce_mix(
+                spec,
+                session_path=session_path,
+                master_wav_path=master_wav_path,
+                stems_dir=stems_dir,
+                adapter=active,
+            )
+            if _wav_valid(master_wav_path):
+                return master_wav_path, "soundcraft"
+        except (soundcraft.SoundCraftError, CraftError, Exception):
+            logger.warning("SoundCraft bounce failed; falling back to ffmpeg master", exc_info=True)
+
+    if _wav_valid(fallback_master):
+        return fallback_master, "ffmpeg"
+    if master_wav_path is not None:
+        return master_wav_path, "ffmpeg"
+    raise PromoMusicSfxError("no valid master WAV available from SoundCraft or ffmpeg fallback")

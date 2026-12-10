@@ -24,7 +24,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from media_studio import figcraft, svg_acquire, vectorcraft
+from media_studio import figcraft, stage_3d_devices, svg_acquire, vectorcraft
 from media_studio.effectcraft import EffectCraftError, EffectCraftRunner
 from media_studio.effectcraft_scene_helpers import (
     animate_prop_commands,
@@ -42,9 +42,21 @@ from media_studio.effectcraft_scene_text import (
     scale_anim_for_dpr,
     text_3d_and_animator_commands,
 )
+from media_studio.stage_3d import render_3d_stage_still
 
 SUPPORTED_LAYER_TYPES = frozenset(
-    {"card", "image", "html_video", "svg", "text", "shape", "figcraft", "vectorcraft", "anicraft"}
+    {
+        "card",
+        "image",
+        "html_video",
+        "svg",
+        "text",
+        "shape",
+        "figcraft",
+        "vectorcraft",
+        "anicraft",
+        "blender_3d",
+    }
 )
 
 
@@ -219,6 +231,15 @@ def build_custom_scene_commands(
             if layer.get("font_style"):
                 text_params["style"] = str(layer["font_style"])
             cmds.append({"id": "layer.newText", "params": text_params})
+        elif ltype == "blender_3d":
+            dpr = 1.0
+            asset_path = stage_3d_devices.materialize_scene_layer(
+                layer, scratch_dir, width, height, base_dir, idx, render_3d_stage_still
+            )
+            if asset_path is None:
+                continue
+            name, card_cmds = import_media_file_commands(asset_path, layer, scratch_dir, index=idx)
+            cmds.extend(card_cmds)
         else:
             continue
 
@@ -255,7 +276,6 @@ def build_custom_scene_commands(
                     name, layer, duration=duration, fps=fps, width=width, height=height
                 )
             )
-
         # Base static placement if not animated by transform/position
         animate = dict(layer.get("animate") or {})
         if "position" not in animate and "pos" not in animate:
@@ -404,8 +424,8 @@ def build_custom_scene_commands(
         cmds.append({"id": "layer.newLight", "params": lparams})
 
     cam_name = str(camera.get("name") or "SceneCam")
-    cam_pos = camera.get("position")
-    cam_poi = camera.get("poi")
+    cam_pos = camera.get("position") or camera.get("pos")
+    cam_poi = camera.get("poi") or camera.get("poi_norm")
 
     def _first_vec(val: Any) -> Any:
         if isinstance(val, list) and val and isinstance(val[0], dict):

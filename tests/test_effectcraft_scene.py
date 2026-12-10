@@ -23,6 +23,8 @@ import pytest
 from PIL import Image
 
 from media_studio import effectcraft_scene
+from media_studio.effectcraft_choreography import _ease_progress
+from media_studio.effectcraft_scene_helpers import animate_prop_commands
 from media_studio.promo import PromoBeat
 
 
@@ -93,6 +95,75 @@ def test_promo_beat_round_trips_custom_scene() -> None:
     )
     restored = PromoBeat.from_dict(beat.to_dict())
     assert restored.scene == beat.scene
+
+
+def test_build_custom_scene_commands_blender_3d_layer_imports_rendered_png(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import media_studio.effectcraft_scene as es
+
+    def fake_render(spec, output_png, *, width=1920, height=1080, matte_png=None) -> None:
+        Path(output_png).write_bytes(b"\x89PNG-rendered-dummy")
+
+    monkeypatch.setattr(es, "render_3d_stage_still", fake_render)
+
+    spec = {
+        "stage": {"background": "#080B11"},
+        "layers": [
+            {
+                "type": "blender_3d",
+                "preset": "curved-phone-ui",
+                "pos": [0.5, 0.5, 0],
+                "scale": [52, 52, 100],
+            }
+        ],
+    }
+    cmds = es.build_custom_scene_commands(
+        spec, width=1920, height=1080, duration=3.0, fps=60.0, scratch=tmp_path / "s"
+    )
+    import_cmds = [c for c in cmds if c["id"] == "file.import"]
+    assert len(import_cmds) == 1
+    assert import_cmds[0]["params"]["addToComp"] is True
+    assert "blender3d_00.png" in import_cmds[0]["params"]["paths"][0]
+
+
+def test_build_custom_scene_commands_blender_3d_resolves_relative_paths_against_base_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import media_studio.effectcraft_scene as es
+
+    seen_specs: list[object] = []
+
+    def fake_render(spec, output_png, *, width=1920, height=1080, matte_png=None) -> None:
+        seen_specs.append(spec)
+        Path(output_png).write_bytes(b"\x89PNG-rendered-dummy")
+
+    monkeypatch.setattr(es, "render_3d_stage_still", fake_render)
+
+    spec = {
+        "stage": {"background": "#080B11"},
+        "layers": [
+            {
+                "type": "blender_3d",
+                "preset": "curved-phone-ui",
+                "screen_texture_path": "assets/ui_screen.png",
+                "model_path": "assets/custom_phone.glb",
+            }
+        ],
+    }
+    es.build_custom_scene_commands(
+        spec,
+        width=1920,
+        height=1080,
+        duration=3.0,
+        fps=60.0,
+        scratch=tmp_path / "s",
+        base_dir=tmp_path / "project",
+    )
+    assert len(seen_specs) == 1
+    captured = seen_specs[0]
+    assert captured.screen_texture_path == tmp_path / "project" / "assets/ui_screen.png"
+    assert captured.model_path == tmp_path / "project" / "assets/custom_phone.glb"
 
 
 @pytest.mark.skipif(shutil.which("effectcraft-cli") is None, reason="effectcraft-cli not installed")
@@ -435,6 +506,75 @@ def test_continuous_world_merges_beats_with_portal_wipe(tmp_path: Path) -> None:
     assert any(
         c["id"] == "layer.timing" and c["params"].get("start") == pytest.approx(2.0) for c in cmds
     )
+    timed_layers = {
+        str(name)
+        for command in cmds
+        if command["id"] == "layer.timing"
+        for name in (command["params"].get("layers") or [])
+    }
+    assert not any(name.endswith("SceneCam") for name in timed_layers), (
+        "suppressed per-beat camera still appears in layer.timing"
+    )
+
+
+def test_continuous_world_rewrites_eased_layer_and_camera_keys_select(tmp_path: Path) -> None:
+    """Native Bezier keys.select/setEase remap beat layers and SceneCam onto __WorldCam."""
+    from media_studio import effectcraft_scene_world
+
+    s0 = {
+        "stage": {"background": "#0B1020"},
+        "camera": {
+            "pos": {"start": [0.5, 0.5, -1350.0], "end": [0.5, 0.5, -1100.0], "ease": "expo_out"}
+        },
+        "layers": [
+            {
+                "type": "text",
+                "name": "A",
+                "text": "Beat Zero",
+                "animate": {
+                    "pos": {"start": [0.3, 0.5, 0.0], "end": [0.5, 0.5, 0.0], "ease": "speed_ramp"}
+                },
+            }
+        ],
+    }
+    s1 = {
+        "stage": {"background": "#F4F7FC"},
+        "camera": {
+            "pos": {"start": [0.5, 0.5, -1100.0], "end": [0.5, 0.45, -1250.0], "ease": "speed_ramp"}
+        },
+        "layers": [
+            {
+                "type": "text",
+                "name": "B",
+                "text": "Beat One",
+                "color": "#0B1020",
+                "animate": {
+                    "pos": {"start": [0.7, 0.5, 0.0], "end": [0.5, 0.5, 0.0], "ease": "expo_out"}
+                },
+            }
+        ],
+    }
+    cmds = effectcraft_scene_world.build_continuous_world_commands(
+        [(s0, 1.5, "portal_wipe"), (s1, 1.5, "portal_wipe")],
+        width=480,
+        height=270,
+        fps=12.0,
+        scratch=tmp_path / "cw",
+    )
+    sel_layers = {
+        str(entry["layer"])
+        for cmd in cmds
+        if cmd["id"] == "keys.select"
+        for entry in (cmd["params"].get("keys") or [])
+    }
+    assert "w00_A" in sel_layers
+    assert "w01_B" in sel_layers
+    assert "__WorldCam" in sel_layers
+    assert not any(name == "A" or name == "B" or name.endswith("SceneCam") for name in sel_layers)
+
+    ease_layers = {str(cmd["params"].get("layer")) for cmd in cmds if cmd["id"] == "keys.setEase"}
+    assert {"w00_A", "w01_B", "__WorldCam"}.issubset(ease_layers)
+    assert not any(name.endswith("SceneCam") for name in ease_layers)
 
 
 def test_continuous_world_disambiguates_imported_cards_and_preserves_sub_beat_timing(
@@ -474,3 +614,158 @@ def test_continuous_world_disambiguates_imported_cards_and_preserves_sub_beat_ti
     assert len(card1_timings) == 1
     assert card1_timings[0]["start"] == pytest.approx(2.35)
     assert card1_timings[0]["out"] == pytest.approx(4.5)
+
+
+def test_continuous_world_keeps_layer_local_key_times_with_start_offset(tmp_path: Path) -> None:
+    from media_studio import effectcraft_scene_world
+
+    s0 = {
+        "stage": {"background": "#071410"},
+        "layers": [
+            {
+                "type": "text",
+                "name": "A",
+                "text": "ONE",
+                "animate": {"pos": {"start": [0.4, 0.5, 0], "end": [0.5, 0.5, 0]}},
+            }
+        ],
+    }
+    s1 = {
+        "stage": {"background": "#F4F7F4"},
+        "layers": [
+            {
+                "type": "text",
+                "name": "B",
+                "text": "TWO",
+                "animate": {"pos": {"start": [0.3, 0.5, 0], "end": [0.5, 0.5, 0]}},
+            }
+        ],
+    }
+    cmds = effectcraft_scene_world.build_continuous_world_commands(
+        [(s0, 2.0, "portal_wipe"), (s1, 2.0, "portal_wipe")],
+        width=1920,
+        height=1080,
+        fps=30.0,
+        scratch=tmp_path,
+    )
+    b1_keys = [
+        c
+        for c in cmds
+        if c["id"] == "prop.addKey" and str(c["params"].get("layer", "")).startswith("w01_")
+    ]
+    assert b1_keys and all(float(c["params"]["time"]) <= 2.0 for c in b1_keys)
+    timings = [
+        c
+        for c in cmds
+        if c["id"] == "layer.timing" and "w01_B" in (c["params"].get("layers") or [])
+    ]
+    assert timings and timings[0]["params"]["start"] == pytest.approx(2.0)
+
+
+def test_scale_anim_for_dpr_handles_static_numeric_vector() -> None:
+    from media_studio.effectcraft_scene_text import scale_anim_for_dpr
+
+    assert scale_anim_for_dpr([74, 74, 100], 2.0) == [37.0, 37.0, 100.0]
+
+
+def test_custom_scene_accepts_camera_pos_alias(tmp_path: Path) -> None:
+    spec = {
+        "stage": {"background": "#FFFFFF"},
+        "camera": {
+            "pos": {"start": [0.5, 0.5, -1350.0], "end": [0.5, 0.48, -1100.0]},
+            "poi_norm": {"start": [0.5, 0.5, 0.0], "end": [0.55, 0.45, 0.0]},
+        },
+        "layers": [{"type": "text", "name": "headline", "text": "Hi"}],
+    }
+    cmds = effectcraft_scene.build_custom_scene_commands(
+        spec, width=1920, height=1080, duration=2.0, fps=60.0, scratch=tmp_path / "s"
+    )
+    new_cam = next(c for c in cmds if c["id"] == "layer.newCamera")
+    assert new_cam["params"]["position"] == [960.0, 540.0, -1350.0]
+    assert new_cam["params"]["poi"] == [960.0, 540.0, 0.0]
+
+
+def test_native_bezier_emission_speed_ramp() -> None:
+    """Native Bezier emission for speed_ramp produces keys.select/interpolation/setEase."""
+
+    cmds = animate_prop_commands(
+        "hero_card",
+        "transform/position",
+        [
+            {"t": 0.0, "v": [0.0, 0.0, -200]},
+            {"t": 1.0, "v": [100.0, 100.0, -120], "ease": "speed_ramp"},
+        ],
+        duration=2.0,
+        fps=60.0,
+        width=1920,
+        height=1080,
+    )
+    ids = [c["id"] for c in cmds]
+    assert "keys.select" in ids
+    assert "keys.interpolation" in ids
+    assert "keys.setEase" in ids
+
+    select = next(c for c in cmds if c["id"] == "keys.select")
+    selected = select["params"]["keys"]
+    assert len(selected) >= 2
+    assert all(key["layer"] == "hero_card" for key in selected)
+    assert all(key["path"] == "transform/position" for key in selected)
+    assert [key["time"] for key in selected] == sorted(key["time"] for key in selected)
+
+    interp = next(c for c in cmds if c["id"] == "keys.interpolation")
+    # The engine accepts interpolation flags only; the selection is carried by
+    # the preceding keys.select, whose schema is the ``keys`` array above.
+    assert interp["params"] == {"interpolation": "bezier"}
+
+    ease_cmds = [c for c in cmds if c["id"] == "keys.setEase"]
+    assert len(ease_cmds) == 2  # symmetric in + out for speed_ramp
+    by_side = {c["params"]["side"]: c["params"] for c in ease_cmds}
+    assert set(by_side) == {"in", "out"}
+    # Interior segment handles: out leaves t=0.0, in arrives at t=1.0.
+    assert by_side["out"]["time"] == pytest.approx(0.0)
+    assert by_side["in"]["time"] == pytest.approx(1.0)
+    for params in by_side.values():
+        assert params["speed"] == 25.0
+        assert params["influence"] == 65
+        assert params["layer"] == "hero_card"
+        assert params["path"] == "transform/position"
+
+    expo_out_cmds = animate_prop_commands(
+        "hero_card",
+        "transform/opacity",
+        {"start": 0.0, "end": 100.0, "ease": "expo_out", "duration": 1.0},
+        duration=2.0,
+        fps=60.0,
+        width=1920,
+        height=1080,
+    )
+    expo_out_ease = [c["params"] for c in expo_out_cmds if c["id"] == "keys.setEase"]
+    assert len(expo_out_ease) == 1
+    assert expo_out_ease[0]["side"] == "in"
+    assert expo_out_ease[0]["time"] == pytest.approx(1.0)
+
+    expo_in_cmds = animate_prop_commands(
+        "hero_card",
+        "transform/opacity",
+        {"start": 0.0, "end": 100.0, "ease": "expo_in", "duration": 1.0},
+        duration=2.0,
+        fps=60.0,
+        width=1920,
+        height=1080,
+    )
+    expo_in_ease = [c["params"] for c in expo_in_cmds if c["id"] == "keys.setEase"]
+    assert len(expo_in_ease) == 1
+    assert expo_in_ease[0]["side"] == "out"
+    assert expo_in_ease[0]["time"] == pytest.approx(0.0)
+
+    # speed_ramp S-curve invariants
+    assert _ease_progress(0.5, "speed_ramp") == 0.5
+    assert _ease_progress(0.45, "speed_ramp") <= 0.42
+    assert _ease_progress(0.55, "speed_ramp") >= 0.58
+    assert (_ease_progress(0.55, "speed_ramp") - _ease_progress(0.45, "speed_ramp")) >= 0.08
+    # monotonic
+    prev = _ease_progress(0.0, "speed_ramp")
+    for step in range(1, 101):
+        cur = _ease_progress(step / 100, "speed_ramp")
+        assert cur >= prev - 1e-9
+        prev = cur

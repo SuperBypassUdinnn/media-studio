@@ -140,6 +140,17 @@ def register_promo_parser(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="skip optional media-mcp verification hook",
     )
+    qc_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit the QC report as JSON to stdout",
+    )
+    qc_parser.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="write the QC report JSON to this path",
+    )
     qc_parser.set_defaults(func=cmd_promo_qc)
 
     critique_parser = sub.add_parser(
@@ -167,6 +178,11 @@ def register_promo_parser(subparsers: argparse._SubParsersAction) -> None:
         "--numbered",
         action="store_true",
         help="show a leading # row-number column in the table",
+    )
+    critique_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit the critique report as JSON to stdout instead of the defect table",
     )
     critique_parser.set_defaults(func=cmd_promo_critique)
 
@@ -305,6 +321,10 @@ def cmd_promo_qc(args: argparse.Namespace) -> int:
         return EXIT_FAILURE
 
     print(json.dumps(report, indent=2))
+    if args.out is not None:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return EXIT_OK if report.get("ok") else EXIT_FAILURE
 
 
@@ -373,7 +393,10 @@ def cmd_promo_critique(args: argparse.Namespace) -> int:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
-    _print_critique_table(report, numbered=args.numbered)
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        _print_critique_table(report, numbered=args.numbered)
     return EXIT_OK if report.get("ok") else EXIT_FAILURE
 
 

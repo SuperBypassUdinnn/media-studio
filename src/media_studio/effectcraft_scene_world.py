@@ -77,7 +77,6 @@ def portal_wipe_commands(
 
     half = max(0.08, float(wipe_duration) * 0.5)
     t_in = max(0.0, round(transition_time - half, 4))
-    t_peak = round(transition_time, 4)
     t_out = round(transition_time + half, 4)
     base_size = float(min(width, height)) * 0.45
 
@@ -101,7 +100,7 @@ def portal_wipe_commands(
             "params": {
                 "layer": name,
                 "path": "transform/scale",
-                "time": t_in,
+                "time": 0.0,
                 "value": [0.0, 0.0, 100.0],
             },
         },
@@ -110,7 +109,7 @@ def portal_wipe_commands(
             "params": {
                 "layer": name,
                 "path": "transform/scale",
-                "time": t_peak,
+                "time": half,
                 "value": [320.0, 320.0, 100.0],
             },
         },
@@ -119,7 +118,7 @@ def portal_wipe_commands(
             "params": {
                 "layer": name,
                 "path": "transform/opacity",
-                "time": t_in,
+                "time": 0.0,
                 "value": 0.0,
             },
         },
@@ -128,7 +127,7 @@ def portal_wipe_commands(
             "params": {
                 "layer": name,
                 "path": "transform/opacity",
-                "time": t_peak,
+                "time": half,
                 "value": 100.0,
             },
         },
@@ -137,7 +136,7 @@ def portal_wipe_commands(
             "params": {
                 "layer": name,
                 "path": "transform/opacity",
-                "time": t_out,
+                "time": 2 * half,
                 "value": 0.0,
             },
         },
@@ -201,9 +200,16 @@ def _rewrite_beat_commands(
                 params["layer"] = rename_map.get(params["layer"], params["layer"])
             if "layers" in params and isinstance(params["layers"], list):
                 params["layers"] = [rename_map.get(str(x), str(x)) for x in params["layers"]]
+            if cmd_id == "keys.select" and isinstance(params.get("keys"), list):
+                for entry in params["keys"]:
+                    if isinstance(entry, dict) and isinstance(entry.get("layer"), str):
+                        entry["layer"] = rename_map.get(entry["layer"], entry["layer"])
 
         if cmd_id == "prop.addKey" and "time" in params:
-            params["time"] = round(float(params["time"]) + t_offset, 4)
+            # Keyframe timestamps stay in layer-local beat seconds (0..beat_dur).
+            # layer.timing.start (+t_offset) shifts the layer into comp time, so
+            # shifting prop.addKey as well would double-offset every beat k >= 1.
+            pass
         elif cmd_id == "layer.timing":
             for t_key in ("start", "in", "out"):
                 if t_key in params:
@@ -267,9 +273,41 @@ def build_continuous_world_commands(
             },
         },
         {"id": "comp.setSwitch", "params": {"switch": "motionBlur", "value": True}},
+        # Shared composition camera bridging every beat. Its keys live in comp time
+        # (0..total_duration); per-beat layer.newCamera layers are suppressed below
+        # and their position/poi keys are remapped onto __WorldCam.
+        {
+            "id": "layer.newCamera",
+            "params": {
+                "name": "__WorldCam",
+                "type": "twoNode",
+                "preset": "35mm",
+                "position": [round(width * 0.5, 2), round(height * 0.5, 2), -1350.0],
+                "poi": [round(width * 0.5, 2), round(height * 0.5, 2), 0.0],
+            },
+        },
+        {
+            "id": "layer.timing",
+            "params": {"layers": ["__WorldCam"], "start": 0.0, "in": 0.0, "out": total_duration},
+        },
+        # Shared background layer cross-tweened at beat seams alongside portal_wipe.
+        {
+            "id": "layer.newSolid",
+            "params": {
+                "name": "__stage_bg",
+                "color": bg_hex,
+                "width": int(width),
+                "height": int(height),
+            },
+        },
+        {
+            "id": "layer.timing",
+            "params": {"layers": ["__stage_bg"], "start": 0.0, "in": 0.0, "out": total_duration},
+        },
     ]
 
     cursor = 0.0
+    world_cam_keys: list[dict[str, Any]] = []
     for idx, (scene_spec, beat_dur, transition) in enumerate(beat_specs):
         beat_scratch = scratch_dir / f"beat_{idx:02d}"
         beat_cmds = effectcraft_scene.build_custom_scene_commands(
@@ -281,14 +319,102 @@ def build_continuous_world_commands(
             scratch=beat_scratch,
             base_dir=base_dir,
         )
-        cmds.extend(
-            _rewrite_beat_commands(
-                beat_cmds,
-                prefix=f"w{idx:02d}",
-                t_offset=cursor,
-                beat_duration=float(beat_dur),
-            )
+        rewritten = _rewrite_beat_commands(
+            beat_cmds,
+            prefix=f"w{idx:02d}",
+            t_offset=cursor,
+            beat_duration=float(beat_dur),
         )
+
+        # Suppress each beat's duplicate layer.newCamera and remap its
+        # transform/position / transform/poi keys onto the shared __WorldCam in
+        # comp time (layer-local key + cursor). Keys already stay layer-local
+        # because _rewrite_beat_commands no longer offsets prop.addKey.
+        camera_layer_name: str | None = None
+        last_select_was_cam = False
+        beat_out: list[dict[str, Any]] = []
+        for cmd in rewritten:
+            cmd_id = cmd["id"]
+            params = cmd.setdefault("params", {})
+            if cmd_id == "layer.newCamera":
+                camera_layer_name = str(params.get("name") or "")
+                continue  # suppress duplicate per-beat camera layer
+            if (
+                cmd_id == "prop.addKey"
+                and camera_layer_name
+                and params.get("layer") == camera_layer_name
+                and params.get("path") in ("transform/position", "transform/poi")
+            ):
+                key = copy.deepcopy(cmd)
+                key["params"] = copy.deepcopy(params)
+                key["params"]["layer"] = "__WorldCam"
+                key["params"]["time"] = round(float(params["time"]) + cursor, 4)
+                world_cam_keys.append(key)
+                continue
+            if (
+                cmd_id == "keys.select"
+                and camera_layer_name
+                and isinstance(params.get("keys"), list)
+            ):
+                cam_entries: list[dict[str, Any]] = []
+                other_entries: list[Any] = []
+                for entry in params["keys"]:
+                    if isinstance(entry, dict) and entry.get("layer") == camera_layer_name:
+                        remapped = dict(entry)
+                        remapped["layer"] = "__WorldCam"
+                        remapped["time"] = round(float(entry["time"]) + cursor, 4)
+                        cam_entries.append(remapped)
+                    else:
+                        other_entries.append(entry)
+                if cam_entries:
+                    cam_sel = copy.deepcopy(cmd)
+                    cam_sel["params"] = {**copy.deepcopy(params), "keys": cam_entries}
+                    world_cam_keys.append(cam_sel)
+                    last_select_was_cam = not other_entries
+                    if not other_entries:
+                        continue
+                    params["keys"] = other_entries
+                else:
+                    last_select_was_cam = False
+            elif cmd_id == "keys.interpolation":
+                if last_select_was_cam:
+                    world_cam_keys.append(copy.deepcopy(cmd))
+                    last_select_was_cam = False
+                    continue
+                last_select_was_cam = False
+            elif (
+                cmd_id == "keys.setEase"
+                and camera_layer_name
+                and params.get("layer") == camera_layer_name
+            ):
+                ease_cmd = copy.deepcopy(cmd)
+                ease_cmd["params"] = copy.deepcopy(params)
+                ease_cmd["params"]["layer"] = "__WorldCam"
+                ease_cmd["params"]["time"] = round(float(params["time"]) + cursor, 4)
+                world_cam_keys.append(ease_cmd)
+                continue
+            beat_out.append(cmd)
+
+        # A suppressed per-beat camera must not survive in any layer.timing
+        # command: the timing rows were built for the beat-local layer list
+        # before the camera layer was removed above.
+        if camera_layer_name:
+            timed_out: list[dict[str, Any]] = []
+            for cmd in beat_out:
+                if cmd["id"] == "layer.timing":
+                    kept = [
+                        str(name)
+                        for name in (cmd.get("params", {}).get("layers") or [])
+                        if str(name) != camera_layer_name
+                    ]
+                    if not kept:
+                        continue
+                    cmd.setdefault("params", {})["layers"] = kept
+                timed_out.append(cmd)
+            beat_out = timed_out
+
+        cmds.extend(beat_out)
+
         if idx > 0:
             next_bg = str((scene_spec.get("stage") or {}).get("background", "#FFFFFF"))
             wipe_shape = "rounded" if transition == "slide_up" else "star"
@@ -302,7 +428,38 @@ def build_continuous_world_commands(
                     shape=wipe_shape,
                 )
             )
+            # Smooth __stage_bg opacity cross-tween at the seam (0 -> 100 over
+            # ~0.35s), ending at the seam time so the incoming stage fades in
+            # alongside the portal wipe.
+            fade_dur = 0.35
+            seam = cursor
+            t_start = round(max(0.0, seam - fade_dur), 4)
+            cmds.extend(
+                [
+                    {
+                        "id": "prop.addKey",
+                        "params": {
+                            "layer": "__stage_bg",
+                            "path": "transform/opacity",
+                            "time": t_start,
+                            "value": 0.0,
+                        },
+                    },
+                    {
+                        "id": "prop.addKey",
+                        "params": {
+                            "layer": "__stage_bg",
+                            "path": "transform/opacity",
+                            "time": seam,
+                            "value": 100.0,
+                        },
+                    },
+                ]
+            )
         cursor += float(beat_dur)
+
+    # Append the shared camera trajectory keys (comp time, 0..total_duration).
+    cmds.extend(world_cam_keys)
 
     return cmds
 

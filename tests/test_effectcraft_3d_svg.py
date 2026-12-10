@@ -8,6 +8,7 @@ import pytest
 
 from media_studio import effectcraft_3d, effectcraft_svg
 from media_studio.effectcraft import EFFECTCRAFT, EffectCraftRunner
+from media_studio.stage_3d import Stage3DSpec, build_blender_stage_script
 
 
 def test_sample_spring_3d_overshoots_and_settles():
@@ -500,3 +501,106 @@ def test_render_fps_defaults_to_fps_and_svg_trim_clamped_within_duration(
     ]
     assert trim_keys
     assert all(0.0 <= t <= 2.0 for t in trim_keys), trim_keys
+
+
+def test_reading_hold_calibration_accepts_brief_pause_rejects_frozen(tmp_path, monkeypatch):
+    """Brief <=1.2s reading pauses are reading rests; >=1.5s frozen segments fail."""
+    import media_studio.promo_critique_checks as pc
+    from media_studio.promo_critique_checks import run_strict_promo_checks
+
+    w, h = 64, 36
+    fb = w * h
+
+    def build(static_flags):
+        frames = []
+        val = 128
+        for is_stat in static_flags:
+            frames.append(bytes([128 if is_stat else val]) * fb)
+            if not is_stat:
+                val = (val + 7) % 256
+        return b"".join(frames)
+
+    class _Proc:
+        def __init__(self, out):
+            self.stdout = out
+            self.returncode = 0
+
+    def fake_run(cmd, **kwargs):
+        return _Proc(build(flags[0]))
+
+    deliv = tmp_path / "out" / "video" / "master.mp4"
+    deliv.parent.mkdir(parents=True)
+    deliv.write_bytes(b"mp4")
+
+    # Scenario A: dynamic beat with a 0.8s reading pause (<= 1.2s) -> accepted.
+    # 50 frames @5fps = 10s; a 4-frame static run = 0.8s reading rest.
+    flags = [[False] * 10 + [True] * 4 + [False] * 36]
+    monkeypatch.setattr(pc.subprocess, "run", fake_run)
+    defects_a = run_strict_promo_checks(
+        tmp_path, "master", deliv, mcp_result={"avsync": "verdict: synced"}
+    )
+    total_a, contig_a = pc.measure_static_hold_ratio(deliv)
+    assert (total_a, contig_a) == (0.0, 0.0)
+    assert not any(d["category"] == "motion" for d in defects_a)
+
+    # Scenario B: a 1.8s frozen segment (>= 1.5s) -> motion defect.
+    # 20 frames @5fps = 4s; a 9-frame static run = 1.8s dead.
+    flags = [[False] * 5 + [True] * 9 + [False] * 6]
+    monkeypatch.setattr(pc.subprocess, "run", fake_run)
+    defects_b = run_strict_promo_checks(
+        tmp_path, "master", deliv, mcp_result={"avsync": "verdict: synced"}
+    )
+    total_b, contig_b = pc.measure_static_hold_ratio(deliv)
+    assert contig_b > 0.35
+    assert total_b > 0.25
+    assert any(d["category"] == "motion" and d["severity"] == "error" for d in defects_b)
+
+
+def test_build_blender_stage_script_device_rig_uses_cycles_gpu_and_no_perfume_bokeh():
+    spec = Stage3DSpec(model_path=None, preset_geometry="curved-phone-ui")
+    script = build_blender_stage_script(spec)
+    assert "scene.render.engine = 'CYCLES'" in script
+    assert "scene.render.film_transparent = True" in script
+    assert "deform_axis = 'X'" in script
+    assert "bpy.ops.mesh.primitive_ico_sphere_add" not in script
+
+
+def test_build_blender_stage_script_luxury_flacon_preserves_eevee_and_bokeh():
+    spec = Stage3DSpec(model_path=None, preset_geometry="luxury-perfume-flacon")
+    script = build_blender_stage_script(spec)
+    assert "scene.render.engine = 'BLENDER_EEVEE'" in script
+    assert "bpy.ops.mesh.primitive_ico_sphere_add" in script
+    assert "WarmBokeh" in script
+    assert "ReflectiveFloor" in script
+    assert "Pedestal" in script
+    assert "PlaqueSpot" in script
+
+
+def test_build_blender_stage_script_device_rigs_omit_floor_enable_denoising_and_clean_glass(
+    tmp_path: Path,
+):
+    screen_png = tmp_path / "screen.png"
+    screen_png.write_bytes(b"\x89PNG")
+    for preset in ("curved-phone-ui", "glass-laptop-slab", "refractive-lens-orbs"):
+        spec = Stage3DSpec(
+            model_path=None,
+            preset_geometry=preset,
+            screen_texture_path=screen_png if preset != "refractive-lens-orbs" else None,
+        )
+        script = build_blender_stage_script(spec)
+        assert "ReflectiveFloor" not in script
+        assert "Pedestal" not in script
+        assert "PlaqueSpot" not in script
+        assert "scene.cycles.use_denoising = True" in script
+        assert "bsdf_glass.inputs['Roughness'].default_value = 0.01" in script
+        assert "bsdf_glass.inputs['Transmission Weight'].default_value = 1.0" in script
+
+    phone_script = build_blender_stage_script(
+        Stage3DSpec(
+            model_path=None,
+            preset_geometry="curved-phone-ui",
+            screen_texture_path=screen_png,
+        )
+    )
+    assert "bsdf_scr.inputs['Emission Strength'].default_value = 1.6" in phone_script
+    assert "target.location = (0.0, 0.0, 0.72)" in phone_script

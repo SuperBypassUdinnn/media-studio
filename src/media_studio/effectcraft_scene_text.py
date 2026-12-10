@@ -91,6 +91,9 @@ def scale_anim_for_dpr(anim: Any, dpr: float) -> Any:
     if dpr <= 1.0 + 1e-6:
         return anim
     inv = 1.0 / dpr
+    if isinstance(anim, list) and anim and all(isinstance(item, (int, float)) for item in anim):
+        # Static numeric vector [sx, sy, sz]: scale it directly, never emit a scalar.
+        return _scale_for_logical_card(anim, inv)
     if isinstance(anim, list):
         return [{**item, "v": _scale_for_logical_card(item["v"], inv)} for item in anim]
     if isinstance(anim, dict):

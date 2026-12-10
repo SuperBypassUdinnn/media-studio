@@ -7,13 +7,17 @@ the report publishes, so a passing test means the geometry and contrast were act
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 from xml.etree import ElementTree
 
+import numpy as np
 import pytest
+from PIL import Image
 
-from media_studio import design, fonts
+from media_studio import design, designcraft, fonts, photocraft
 from media_studio.cli import main
 from media_studio.ledger import stage_asset
 from media_studio.manifest import ManifestError, load_project
@@ -309,6 +313,34 @@ def test_specimen_sheet_renders_candidates_with_the_projects_words(tmp_path: Pat
     assert sheet.stat().st_size > 1000
 
 
+def test_query_box_isolates_dbus_and_retries_gio_abort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    svg_path = tmp_path / "card.svg"
+    svg_path.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+        '<rect id="safe" x="10" y="10" width="80" height="80"/></svg>',
+        encoding="utf-8",
+    )
+
+    calls: list[dict[str, object]] = []
+
+    def _fake_run(argv, *, env=None, **_kwargs):
+        calls.append({"argv": argv, "env": env or {}})
+        if len(calls) == 1:
+            return subprocess.CompletedProcess(
+                argv, 134, stdout="", stderr="Gio::DBus::Error: connection closed"
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout="10.0\n10.0\n80.0\n80.0\n", stderr="")
+
+    monkeypatch.setattr("subprocess.run", _fake_run)
+    box = design.query_box(svg_path, "safe")
+    assert box == (10.0, 10.0, 80.0, 80.0)
+    assert len(calls) == 2  # one retry on SIGABRT / Gio::DBus::Error
+    assert all(c["env"].get("DBUS_SESSION_BUS_ADDRESS") == "" for c in calls)
+    assert all("XDG_CONFIG_HOME" in c["env"] and "XDG_CACHE_HOME" in c["env"] for c in calls)
+
+
 def test_variant_image_cutout_composites_into_svg_and_png(tmp_path: Path) -> None:
     project = load_project(
         build_project(
@@ -396,3 +428,189 @@ def test_cli_fonts_search_and_specimen(tmp_path: Path, capsys: pytest.CaptureFix
     root = build_project(tmp_path)
     assert main(["fonts", "specimen", str(root), "--text", "Kerja Rapi", "--query", "dejavu"]) == 0
     assert "font-specimen.png" in capsys.readouterr().out
+
+
+def test_design_checks_imports_before_design_facade() -> None:
+    """The checks module imports on its own without a circular dependency."""
+
+    repo_root = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "PYTHONPATH": str(repo_root / "src")}
+    probe = "import media_studio.design_checks as dc; print(dc.relative_luminance('#000000'))"
+    result = subprocess.run(
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "0.0"
+
+
+def _nonblank_png(spec, out):
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    arr = np.full((int(spec.height), int(spec.width), 3), 120, dtype=np.uint8)
+    arr[:, :, 0] = np.linspace(0, 255, int(spec.width), dtype=np.uint8)
+    Image.fromarray(arr).save(out)
+    return out
+
+
+def _blank_png(spec, out):
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(np.full((int(spec.height), int(spec.width), 3), 42, dtype=np.uint8)).save(out)
+    return out
+
+
+def _nonblank_pdf(spec, out):
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(b"%PDF-1.4\n1 0 obj<< /Font << >> >>\n%%EOF\n")
+    return out
+
+
+def test_render_design_photocraft_variant_driven_writes_qc_json(tmp_path, monkeypatch) -> None:
+    project = load_project(build_project(tmp_path))
+
+    calls: list = []
+    monkeypatch.setattr(
+        "media_studio.photocraft.composite_thumbnail",
+        lambda spec, out, **_k: calls.append(spec) or _nonblank_png(spec, out),
+    )
+
+    report = photocraft.render_design_photocraft(project)
+
+    assert report["ok"] is True
+    assert report["report_path"] is not None
+    qc_path = Path(report["report_path"])
+    assert qc_path.is_file()
+    written = json.loads(qc_path.read_text(encoding="utf-8"))
+    assert written["ok"] is True
+    assert len(written["variants"]) == 1
+    variant = written["variants"][0]
+    assert variant["ok"] is True
+    assert variant["size"] == [1080, 1080]
+    assert variant["export"]["png"] == "out/design/post.png"
+    # Headline/subhead reached the PhotoCraft type.create commands.
+    assert len(calls) == 1
+    text_cmds = [c for c in calls[0].commands if c["id"] == "type.create"]
+    assert any("Kerja Rapi" in c["params"]["text"] for c in text_cmds)
+    assert any("Subhead" in c["params"]["text"] for c in text_cmds)
+    # Brand palette ink/accent colors reached the commands.
+    assert any(c["params"]["color"] == "#FFFFFF" for c in text_cmds)  # ink
+    assert any(c["params"]["color"] == "#C8A24A" for c in text_cmds)  # accent
+
+
+def test_render_design_photocraft_blank_output_fails(tmp_path, monkeypatch) -> None:
+    project = load_project(build_project(tmp_path))
+
+    monkeypatch.setattr(
+        "media_studio.photocraft.composite_thumbnail",
+        lambda spec, out, **_k: _blank_png(spec, out),
+    )
+
+    report = photocraft.render_design_photocraft(project)
+
+    assert report["ok"] is False
+    assert len(report["problems"]) == 1
+    assert "blank or missing" in report["problems"][0]
+    assert report["variants"][0]["ok"] is False
+    qc_path = Path(report["report_path"])
+    written = json.loads(qc_path.read_text(encoding="utf-8"))
+    assert written["ok"] is False
+
+
+def test_render_design_designcraft_variant_driven_writes_qc_json(tmp_path, monkeypatch) -> None:
+    project = load_project(build_project(tmp_path))
+
+    calls: list = []
+    monkeypatch.setattr(
+        "media_studio.designcraft.export_editorial_layout",
+        lambda spec, out, **_k: calls.append(spec) or _nonblank_pdf(spec, out),
+    )
+
+    report = designcraft.render_design_designcraft(project)
+
+    assert report["ok"] is True
+    assert report["report_path"] is not None
+    qc_path = Path(report["report_path"])
+    assert qc_path.is_file()
+    written = json.loads(qc_path.read_text(encoding="utf-8"))
+    assert written["ok"] is True
+    assert len(written["variants"]) == 1
+    variant = written["variants"][0]
+    assert variant["ok"] is True
+    assert variant["size"] == [1080, 1080]
+    assert variant["export"]["pdf"] == "out/design/post.pdf"
+    # Headline/subhead reached the DesignCraft frame.create commands.
+    assert len(calls) == 1
+    frame_cmds = [c for c in calls[0].commands if c["id"] == "frame.create"]
+    assert any("Kerja Rapi" in c["params"]["text"] for c in frame_cmds)
+    assert any("Subhead" in c["params"]["text"] for c in frame_cmds)
+    assert all(c["params"]["content"] == "text" for c in frame_cmds)
+
+
+def test_render_design_designcraft_blank_output_fails(tmp_path, monkeypatch) -> None:
+    project = load_project(build_project(tmp_path))
+
+    monkeypatch.setattr(
+        "media_studio.designcraft.export_editorial_layout",
+        lambda spec, out, **_k: Path(out),
+    )
+
+    report = designcraft.render_design_designcraft(project)
+
+    assert report["ok"] is False
+    assert len(report["problems"]) == 1
+    assert "blank or missing" in report["problems"][0]
+    assert report["variants"][0]["ok"] is False
+    qc_path = Path(report["report_path"])
+    written = json.loads(qc_path.read_text(encoding="utf-8"))
+    assert written["ok"] is False
+
+
+def test_render_design_photocraft_fallback_when_no_design_section(tmp_path, monkeypatch) -> None:
+    root = scaffold_project("photo-fallback", root=tmp_path).path
+    (root / "project.yaml").write_text(
+        "slug: photo-fallback\ntitle: Fallback Title\nstatus: draft\ndeliverables: []\nbrand:\n"
+        "  palette:\n    primary: '#123B2E'\n    accent: '#C8A24A'\n    ink: '#FFFFFF'\n"
+        "assets: {}\n",
+        encoding="utf-8",
+    )
+    project = load_project(root)
+
+    monkeypatch.setattr(
+        "media_studio.photocraft.composite_thumbnail",
+        lambda spec, out, **_k: _nonblank_png(spec, out),
+    )
+
+    report = photocraft.render_design_photocraft(project)
+
+    assert report["ok"] is True
+    assert len(report["variants"]) == 1
+    assert report["variants"][0]["id"] == "thumbnail"
+    assert report["variants"][0]["size"] == [1280, 720]
+
+
+def test_render_design_designcraft_fallback_when_no_design_section(tmp_path, monkeypatch) -> None:
+    root = scaffold_project("design-fallback", root=tmp_path).path
+    (root / "project.yaml").write_text(
+        "slug: design-fallback\ntitle: Fallback Title\nstatus: draft\ndeliverables: []\nbrand:\n"
+        "  palette:\n    primary: '#123B2E'\n    accent: '#C8A24A'\n    ink: '#FFFFFF'\n"
+        "assets: {}\n",
+        encoding="utf-8",
+    )
+    project = load_project(root)
+
+    monkeypatch.setattr(
+        "media_studio.designcraft.export_editorial_layout",
+        lambda spec, out, **_k: _nonblank_pdf(spec, out),
+    )
+
+    report = designcraft.render_design_designcraft(project)
+
+    assert report["ok"] is True
+    assert len(report["variants"]) == 1
+    assert report["variants"][0]["id"] == "editorial"
+    assert report["variants"][0]["size"] == [595, 842]

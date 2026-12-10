@@ -35,6 +35,7 @@ from media_studio.effectcraft import (
     EffectCraftRunner,
     calc_spring,
 )
+from media_studio.promo_planner import BEAT_CAMERA_CHOREOGRAPHY
 
 __all__ = [
     "_camera_move_target",
@@ -45,6 +46,11 @@ __all__ = [
     "sample_spring_3d",
     "should_use_blender_stage",
 ]
+
+# Legacy moves plus every choreography matrix value are recognized camera targets.
+_KNOWN_CAMERA_MOVES = frozenset(
+    {"dolly", "pan", "orbit", "dof", "orbit_dolly", *BEAT_CAMERA_CHOREOGRAPHY.values()}
+)
 
 
 def _hex_to_rgba(hex_color: str, alpha: float = 1.0) -> list[float]:
@@ -128,6 +134,8 @@ def _camera_move_target(camera_move: str, cx: float, cy: float) -> tuple[list[fl
     """Return ``(end_position, end_orientation)`` for a named camera move."""
 
     move = (camera_move or "orbit_dolly").lower()
+    if move not in _KNOWN_CAMERA_MOVES:
+        move = "orbit_dolly"
     if move == "dolly":
         return [cx, cy, -850.0], [0.0, 0.0, 0.0]
     if move == "pan":
@@ -136,6 +144,20 @@ def _camera_move_target(camera_move: str, cx: float, cy: float) -> tuple[list[fl
         return [cx + 260.0, cy, -1000.0], [0.0, 18.0, 0.0]
     if move == "dof":
         return [cx + 180.0, cy - 80.0, -780.0], [4.0, 10.0, 0.0]
+    if move == "snap_zoom":
+        return [cx, cy, -400.0], [0.0, 0.0, 0.0]
+    if move == "lateral_glide":
+        return [cx + 300.0, cy, -1100.0], [0.0, -12.0, 0.0]
+    if move == "center_push":
+        return [cx, cy, -700.0], [0.0, 0.0, 0.0]
+    if move == "locked_drift":
+        return [cx + 60.0, cy - 40.0, -950.0], [2.0, -3.0, 0.0]
+    if move == "orbital_arc":
+        return [cx + 280.0, cy, -900.0], [0.0, 22.0, 0.0]
+    if move == "crane_rise":
+        return [cx, cy - 180.0, -900.0], [-8.0, 0.0, 0.0]
+    if move == "calm_settle":
+        return [cx, cy, -1000.0], [0.0, 0.0, 0.0]
     return [cx + 200.0, cy - 100.0, -700.0], [5.0, 12.0, 0.0]
 
 

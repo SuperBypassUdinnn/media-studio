@@ -36,6 +36,19 @@ from media_studio.promo_types import (
 )
 from media_studio.reframe import ASPECTS, OUTPUT_SIZE
 
+# Single source of truth for per-beat camera choreography (composer "v2" only).
+# Maps each beat kind to a distinct named camera move implemented in
+# ``effectcraft_3d._camera_move_target``.
+BEAT_CAMERA_CHOREOGRAPHY: dict[str, str] = {
+    "hook": "snap_zoom",
+    "problem": "lateral_glide",
+    "reveal": "center_push",
+    "demo": "locked_drift",
+    "feature": "orbital_arc",
+    "proof": "crane_rise",
+    "cta": "calm_settle",
+}
+
 
 def _p_get(name: str, default):
     import sys as _sys
@@ -387,6 +400,7 @@ def plan_promo(
                 sfx=cfg["sfx"],
                 gen_prompt=gen_prompt,
                 gen_mode=beat_gen_mode,
+                camera_move=BEAT_CAMERA_CHOREOGRAPHY[kind] if composer == "v2" else None,
             )
         )
 

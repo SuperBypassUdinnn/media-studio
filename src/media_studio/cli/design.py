@@ -7,6 +7,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from media_studio.design import DesignError
@@ -38,9 +39,9 @@ def register_design_parser(subparsers: argparse._SubParsersAction) -> None:
     draw.add_argument("--check-only", action="store_true", help="check what is already rendered")
     draw.add_argument(
         "--backend",
-        choices=("auto", "inkscape", "photocraft", "designcraft"),
+        choices=("auto", "inkscape", "photocraft", "designcraft", "vectorcraft", "figcraft"),
         default="auto",
-        help="rendering backend: auto/inkscape (default), photocraft, or designcraft",
+        help="backend: auto/inkscape (default), photocraft, designcraft, vectorcraft, or figcraft",
     )
     draw.set_defaults(func=cmd_design_render)
 
@@ -54,6 +55,12 @@ def register_design_parser(subparsers: argparse._SubParsersAction) -> None:
     svg_build.add_argument("--base", type=Path, default=None, help="base SVG to append into")
     svg_build.add_argument("--out", type=Path, default=None, help="destination SVG file")
     svg_build.add_argument("--export", default=None, help="comma-separated export kinds (png, pdf)")
+    svg_build.add_argument(
+        "--backend",
+        choices=("auto", "svg_kit", "vectorcraft"),
+        default="auto",
+        help="SVG authoring backend: auto (detect type: vectorcraft), svg_kit, or vectorcraft",
+    )
     svg_build.add_argument("--check", action="store_true", help="run QC checks and write a report")
     svg_build.add_argument(
         "--sheet", action="store_true", help="write one montage row beside the output"
@@ -145,22 +152,49 @@ def cmd_design_render(args: argparse.Namespace) -> int:
     try:
         project = load_fn(args.project)
         if backend == "photocraft":
-            from media_studio.photocraft import PhotoCraftSpec, composite_thumbnail
+            from media_studio.photocraft import render_design_photocraft
 
-            out_png = project.root / "out" / "design" / f"{args.variant or 'thumbnail'}.png"
-            composite_thumbnail(PhotoCraftSpec(title=project.title), out_png)
-            print(f"  ok   photocraft -> {out_png.relative_to(project.root)}")
+            report = render_design_photocraft(project, args.variant)
+        if backend == "designcraft":
+            from media_studio.designcraft import render_design_designcraft
+
+            report = render_design_designcraft(project, args.variant)
+        if backend in ("photocraft", "designcraft"):
+            for variant in report["variants"]:
+                mark = "ok  " if variant.get("ok") else "FAIL"
+                print(f"  {mark} {variant.get('id')}")
+                for problem in variant.get("problems") or []:
+                    print(f"        {problem}")
+            if report.get("report_path"):
+                print(f"  report: {Path(report['report_path']).relative_to(project.root)}")
+            print("verdict: " + ("pass" if report.get("ok") else "FAIL"))
+            return EXIT_OK if report.get("ok") else EXIT_FAILURE
+        if backend == "vectorcraft":
+            from media_studio.vectorcraft import VectorArtSpec, render_vector_asset
+
+            out_svg = project.root / "out" / "design" / f"{args.variant or 'vector'}.svg"
+            accent = project.brand.palette.get("accent", "#6366F1")
+            render_vector_asset(
+                VectorArtSpec(name=project.title, portal_preset="sparkle", fill=accent),
+                out_svg,
+            )
+            print(f"  ok   vectorcraft -> {out_svg.relative_to(project.root)}")
             print("verdict: pass")
             return EXIT_OK
-        if backend == "designcraft":
-            from media_studio.designcraft import (
-                DesignCraftSpec,
-                export_editorial_layout,
-            )
+        if backend == "figcraft":
+            from media_studio.figcraft import FigCraftCardSpec, render_ui_card
 
-            out_pdf = project.root / "out" / "design" / f"{args.variant or 'editorial'}.pdf"
-            export_editorial_layout(DesignCraftSpec(title=project.title, pdf_x4=True), out_pdf)
-            print(f"  ok   designcraft -> {out_pdf.relative_to(project.root)}")
+            out_png = project.root / "out" / "design" / f"{args.variant or 'card'}.png"
+            heading = (project.brand.fonts or {}).get("heading") or "Inter"
+            render_ui_card(
+                FigCraftCardSpec(
+                    title=project.title,
+                    palette=project.brand.palette,
+                    font_family=heading,
+                ),
+                out_png,
+            )
+            print(f"  ok   figcraft -> {out_png.relative_to(project.root)}")
             print("verdict: pass")
             return EXIT_OK
         report = render_design(project, args.variant, check_only=args.check_only)
@@ -185,20 +219,46 @@ def cmd_design_svg_build(args: argparse.Namespace) -> int:
     """Build a declarative SVG spec, optionally export and check it."""
 
     load_fn = resolve_monkeypatchable("load_project", load_project)
-    try:
-        project = load_fn(args.project) if args.project else None
-        spec_text = Path(args.spec).read_text(encoding="utf-8")
-        spec = json.loads(spec_text)
-        base_text = Path(args.base).read_text(encoding="utf-8") if args.base else None
-        svg_text = build_spec(spec, project=project, base=base_text)
-    except (ManifestError, SvgError, OSError, ValueError) as error:
-        print(f"error: {error}", file=sys.stderr)
-        return EXIT_FAILURE
-
     out_path = args.out
     if out_path is None:
         out_path = Path(args.spec).with_suffix(".svg")
     out_path = Path(out_path)
+    try:
+        project = load_fn(args.project) if args.project else None
+        spec_text = Path(args.spec).read_text(encoding="utf-8")
+        spec = json.loads(spec_text)
+        svg_backend = getattr(args, "backend", "auto")
+        use_vectorcraft = svg_backend == "vectorcraft" or (
+            svg_backend == "auto"
+            and isinstance(spec, dict)
+            and str(spec.get("type", "")).lower() == "vectorcraft"
+        )
+        if use_vectorcraft:
+            from media_studio.craft_adapter import CraftError
+            from media_studio.vectorcraft import materialize_scene_svg
+
+            if not isinstance(spec, dict):
+                raise SvgError("spec must be a JSON object")
+
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                with tempfile.TemporaryDirectory(prefix="ms-vc-svg-") as tmp_dir:
+                    svg_text = materialize_scene_svg(
+                        spec,
+                        Path(tmp_dir),
+                        width=int(spec.get("width", 400)),
+                        height=int(spec.get("height", 400)),
+                        base_dir=project.root if project is not None else None,
+                    )
+            except CraftError as error:
+                raise SvgError(str(error)) from error
+        else:
+            base_text = Path(args.base).read_text(encoding="utf-8") if args.base else None
+            svg_text = build_spec(spec, project=project, base=base_text)
+    except (ManifestError, SvgError, OSError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return EXIT_FAILURE
+
     write_svg(svg_text, out_path)
 
     problems: list[str] = []

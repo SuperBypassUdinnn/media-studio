@@ -60,6 +60,15 @@ def search(query: str, kind: str, limit: int, fetch: Fetcher) -> list[Candidate]
         collection = collections.get(prefix) or {}
         license_info = collection.get("license") or {}
         license_text = text(license_info.get("spdx")) or DEFAULT_LICENSE
+
+        author = collection.get("author")
+        if isinstance(author, dict):
+            creator = text(author.get("name"))
+        else:
+            creator = text(author) or text(collection.get("name"))
+        license_url = text(license_info.get("url"))
+        source_page = f"https://icon-sets.iconify.design/{prefix}/{name}/"
+
         candidates.append(
             Candidate(
                 source=NAME,
@@ -67,6 +76,9 @@ def search(query: str, kind: str, limit: int, fetch: Fetcher) -> list[Candidate]
                 title=f"{prefix} {name}",
                 kind=kind,
                 license_text=license_text,
+                creator=creator,
+                license_url=license_url,
+                source_page=source_page,
                 download_url=ICON_URL.format(prefix=prefix, name=name),
                 extra={"mime": "image/svg+xml", "format": "svg"},
             )

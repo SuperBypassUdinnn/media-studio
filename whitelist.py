@@ -26,6 +26,10 @@ materialize_card_png
 # media_studio.photocraft.convert_image: Tier 2 adapter public operation.
 convert_image
 
+# media_studio.design_checks.check_variant / media_studio.design.check_variant:
+# public variant validation wrapper kept on the design facade for external callers.
+check_variant
+
 # media_studio.filmcraft.FilmCraftRunner.describe_command: public runner API
 # mirroring the EffectCraft runner command-description surface.
 describe_command

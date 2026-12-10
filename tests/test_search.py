@@ -26,6 +26,7 @@ from media_studio.sources import (
     client_names,
     clients_for,
     freesound,
+    iconify,
     internet_archive,
     jamendo,
     met,
@@ -532,6 +533,21 @@ def test_dedupe_collapses_repeated_identity_and_url() -> None:
     ]
 
     assert [item.identifier for item in dedupe_candidates(items)] == ["a", "c"]
+
+
+def test_iconify_search_populates_attribution_from_collection_metadata() -> None:
+    found = iconify.search("sparkles", "svg", 2, router())
+
+    assert len(found) == 1
+    assert found[0].identifier == "lucide:zap"
+    assert found[0].title == "lucide zap"
+    assert found[0].kind == "svg"
+    assert found[0].license_text == "MIT"
+    assert found[0].creator == "Iconify Collective"
+    assert found[0].license_url == "https://icon-sets.iconify.design/lucide/license.html"
+    assert found[0].source_page == "https://icon-sets.iconify.design/lucide/zap/"
+    assert found[0].download_url == "https://api.iconify.design/lucide/zap.svg"
+    assert found[0].extra == {"mime": "image/svg+xml", "format": "svg"}
 
 
 def test_save_and_load_round_trip(tmp_path: Path) -> None:

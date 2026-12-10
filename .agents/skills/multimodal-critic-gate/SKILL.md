@@ -25,3 +25,39 @@ Requires `<project>/out/reports/vision-critique.json` evaluated by `google/antig
 5. `color_palette_selection_and_harmony`
 6. `chiaroscuro_lighting_and_optical_finish`
 7. `conceptual_fit_to_brief`
+
+## 3. Canonical Vision Critique Payload
+
+The signed vision critique report at `<project>/out/reports/vision-critique.json` must be a JSON object with:
+
+- `passed`: `true` (the pass gate; also accepted as `ok: true` for parity via `evaluate_vision_critique` in `src/media_studio/critique.py`).
+- `ok`: `true` (mirrors `passed`; either key satisfies the gate).
+- `scores`: an object with all 7 rubric axes scored `>= 4 / 5`:
+  - `three_d_object_and_environment_depth`
+  - `three_d_and_kinetic_typography_z_depth`
+  - `camera_choreography_speed_ramp_and_motion`
+  - `shot_scale_montage_and_eye_trace`
+  - `color_palette_selection_and_harmony`
+  - `chiaroscuro_lighting_and_optical_finish`
+  - `conceptual_fit_to_brief`
+
+Example payload:
+
+```json
+{
+  "passed": true,
+  "ok": true,
+  "target_sha256": "<sha256 of the evaluated deliverable>",
+  "scores": {
+    "three_d_object_and_environment_depth": 4,
+    "three_d_and_kinetic_typography_z_depth": 4,
+    "camera_choreography_speed_ramp_and_motion": 4,
+    "shot_scale_montage_and_eye_trace": 4,
+    "color_palette_selection_and_harmony": 4,
+    "chiaroscuro_lighting_and_optical_finish": 4,
+    "conceptual_fit_to_brief": 4
+  }
+}
+```
+
+`evaluate_vision_critique(data)` returns `data["passed"]` when the `"passed"` key is present, otherwise `data.get("ok", False)`. Both `{"passed": true, ...}` and `{"ok": true, "scores": {...}}` pass; `{"ok": false, ...}` fails.

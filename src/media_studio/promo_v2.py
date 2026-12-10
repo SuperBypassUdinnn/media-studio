@@ -42,6 +42,7 @@ from media_studio import (
     video,
 )
 from media_studio.craft_adapter import CraftAppAdapter
+from media_studio.effectcraft_scene_helpers import enrich_scene_craft_layers
 from media_studio.library import LIBRARY_ROOT
 from media_studio.manifest import Project
 from media_studio.promo import (
@@ -286,27 +287,33 @@ def render_promo_v2(
                 library_root=library_root,
             )
 
+        audio_engine = "ffmpeg"
+        master_wav_path = media_dir / "audio-soundcraft-master.wav"
+        stems_dir = media_dir / "stems"
         scraft_path: Path | None = None
-        sc_adapter = CraftAppAdapter("soundcraft")
-        if sc_adapter.is_available():
-            candidate_scraft = project.root / "out" / "promo" / f"{project.slug}.scraft"
-            try:
-                sc_spec = soundcraft.SoundCraftMixSpec(
-                    session_name=project.slug,
-                    bgm_path=bgm_path,
-                    sfx_cues=tuple(sfx_cues),
-                    vo_path=vo_audio,
-                    bpm=bpm,
-                    total_duration=effective_plan.total_duration,
-                    library_root=library_root,
-                )
-                soundcraft.build_and_bounce_mix(
-                    sc_spec, session_path=candidate_scraft, adapter=sc_adapter
-                )
-                if candidate_scraft.is_file():
-                    scraft_path = candidate_scraft
-            except Exception as exc:
-                logger.warning("SoundCraft session persistence skipped: %s", exc)
+        sc_spec = soundcraft.SoundCraftMixSpec(
+            session_name=project.slug,
+            bgm_path=bgm_path,
+            sfx_cues=tuple(sfx_cues),
+            vo_path=vo_audio,
+            bpm=bpm,
+            total_duration=effective_plan.total_duration,
+            library_root=library_root,
+        )
+        bounced_master = mastered_audio
+        try:
+            bounced_master, audio_engine = promo_audio_stems.bounce_soundcraft_master(
+                sc_spec,
+                session_path=project.root / "out" / "promo" / f"{project.slug}.scraft",
+                master_wav_path=master_wav_path,
+                stems_dir=stems_dir,
+                fallback_master=mastered_audio,
+            )
+            scraft_path = project.root / "out" / "promo" / f"{project.slug}.scraft"
+            scraft_path = scraft_path if scraft_path.is_file() else None
+        except Exception as exc:
+            logger.warning("SoundCraft bounce failed; using ffmpeg master: %s", exc)
+            audio_engine = "ffmpeg"
 
         # Brand palette and styling tokens
         primary_col = project.brand.palette.get("primary", "#080B11")
@@ -349,7 +356,9 @@ def render_promo_v2(
                     world_path = media_dir / f"{deliv_id}-world-{g_start:02d}-{g_end:02d}.mp4"
                     specs = [
                         (
-                            dict(getattr(b, "scene", None) or {}),
+                            enrich_scene_craft_layers(
+                                dict(getattr(b, "scene", None) or {}), project
+                            ),
                             float(b.duration),
                             str(getattr(b, "transition", "portal_wipe") or "portal_wipe"),
                         )
@@ -387,6 +396,8 @@ def render_promo_v2(
                 if isinstance(custom_scene, dict) and custom_scene:
                     from media_studio import effectcraft_scene
 
+                    # Inject brand palette/font defaults for figcraft and vectorcraft scene layers.
+                    enriched_scene = enrich_scene_craft_layers(custom_scene, project)
                     backdrop_path = media_dir / f"{deliv_id}-b{idx:02d}-scene.mp4"
                     c_key = compute_beat_cache_key(project, beat, idx, aspect=aspect, fps=fps)
                     force_beat = beats is not None and idx in set(beats)
@@ -395,7 +406,7 @@ def render_promo_v2(
                         shutil.copyfile(cached_clip, backdrop_path)
                     else:
                         effectcraft_scene.render_custom_scene(
-                            custom_scene,
+                            enriched_scene,
                             backdrop_path,
                             width=out_w,
                             height=out_h,
@@ -468,28 +479,32 @@ def render_promo_v2(
                 fallback_beats.update(fbs)
                 notes.extend(nts)
 
+            vo_path = None if audio_engine == "soundcraft" else vo_audio
+            sfx_path = None if audio_engine == "soundcraft" else sfx_audio
             # Assemble native FilmCraft .fcproj project with discrete audio tracks.
             fcproj_path = project.root / "out" / "promo" / f"{deliv_id}.fcproj"
             build_promo_v2_fcproj(
                 project.slug,
                 fcproj_path,
                 beat_media_list,
-                mastered_audio,
+                bounced_master,
                 width=out_w,
                 height=out_h,
                 fps=float(fps),
-                vo_path=vo_audio,
-                sfx_path=sfx_audio,
+                vo_path=vo_path,
+                sfx_path=sfx_path,
             )
 
             # Headless FilmCraft export (single-pass BT.709 when already compliant)
             intermediate_mp4 = scratch / f"{deliv_id}-fc-export.mp4"
-            export_promo_v2_fcproj(
+            export_result = export_promo_v2_fcproj(
                 fcproj_path,
                 intermediate_mp4,
                 target_lufs=project.loudness_lufs,
                 fps=float(fps),
             )
+            # Backward-compatible with Path-returning mocks/stubs.
+            export_render_path = export_result[1] if isinstance(export_result, tuple) else "unknown"
 
             if _needs_bt709_reencode(intermediate_mp4):
                 video.encode_with_loudness(
@@ -504,6 +519,7 @@ def render_promo_v2(
                 expected_duration=effective_plan.total_duration,
                 target_lufs=project.loudness_lufs,
                 engine="promo_v2",
+                render_path=export_render_path,
             )
 
         # 3. Write promo-render-meta.json
@@ -545,18 +561,12 @@ def render_promo_v2(
                     "beat_grid": plan.beat_grid,
                     "audio_mode": plan.audio_mode,
                     "composer": "v2",
+                    "audio_engine": audio_engine,
+                    "render_path": export_render_path,
                     "engine_version": (
                         CraftAppAdapter("filmcraft").version()
                         if CraftAppAdapter("filmcraft").is_available()
                         else "unknown"
-                    ),
-                    "render_path": next(
-                        (
-                            str(r.get("render_path"))
-                            for r in qc_results.values()
-                            if isinstance(r, dict) and r.get("render_path")
-                        ),
-                        "unknown",
                     ),
                     "bpm": round(bpm, 2),
                     "sfx_profile": sfx_profile,

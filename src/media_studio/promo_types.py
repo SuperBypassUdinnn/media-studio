@@ -73,6 +73,10 @@ class PromoBeat:
     world_group: str | None = None
     blender_preset: str | None = None
     screen_texture_path: str | None = None
+    figcraft: dict[str, Any] | bool | None = None
+    vectorcraft: dict[str, Any] | tuple[dict[str, Any], ...] | list[dict[str, Any]] | str | None = (
+        None
+    )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -96,6 +100,8 @@ class PromoBeat:
             "world_group": self.world_group,
             "blender_preset": self.blender_preset,
             "screen_texture_path": self.screen_texture_path,
+            "figcraft": self.figcraft,
+            "vectorcraft": self.vectorcraft,
         }
 
     @classmethod
@@ -123,6 +129,12 @@ class PromoBeat:
             screen_texture_path=(
                 str(data["screen_texture_path"]) if data.get("screen_texture_path") else None
             ),
+            figcraft=(
+                dict(data["figcraft"])
+                if isinstance(data.get("figcraft"), dict)
+                else (bool(data["figcraft"]) if data.get("figcraft") is True else None)
+            ),
+            vectorcraft=data.get("vectorcraft"),
         )
 
 
@@ -467,6 +479,25 @@ def compute_beat_cache_key(
                             mixed.update(
                                 f"|scene_{pkey}={raw_p}:{_sha256_of_file(resolved)}".encode()
                             )
+
+    vec_specs = (
+        list(beat.vectorcraft)
+        if isinstance(beat.vectorcraft, (list, tuple))
+        else ([beat.vectorcraft] if isinstance(beat.vectorcraft, dict) else [])
+    )
+    for tag, spec_item in [
+        *([("figcraft", beat.figcraft)] if isinstance(beat.figcraft, dict) else []),
+        *[("vectorcraft", item) for item in vec_specs if isinstance(item, dict)],
+    ]:
+        for pkey in ("path", "source_file"):
+            raw_p = spec_item.get(pkey)
+            if isinstance(raw_p, str) and raw_p:
+                cand = Path(raw_p)
+                resolved = (
+                    cand if cand.is_absolute() or project.root is None else (project.root / cand)
+                )
+                if resolved.is_file():
+                    mixed.update(f"|{tag}_{pkey}={raw_p}:{_sha256_of_file(resolved)}".encode())
 
     brand_tokens = {
         "primary": project.brand.palette.get("primary"),

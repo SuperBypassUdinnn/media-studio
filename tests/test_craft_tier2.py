@@ -6,7 +6,9 @@ import subprocess
 from pathlib import Path
 from unittest import mock
 
+import numpy as np
 import pytest
+from PIL import Image
 
 from media_studio.craft_adapter import CraftAppAdapter, CraftCommandResult, CraftUnavailableError
 
@@ -186,13 +188,27 @@ def test_anicraft_scene_dispatch_and_cli_backend_hooks(
     mesh.write_bytes(b"glTF")
 
     called: list[str] = []
+
+    def _fake_composite_thumbnail(spec, out, **_k):
+        called.append("photocraft")
+
+        out = Path(out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        arr = np.zeros((int(spec.height), int(spec.width), 3), dtype=np.uint8)
+        arr[:, :, 0] = np.linspace(0, 255, int(spec.width), dtype=np.uint8)
+        Image.fromarray(arr).save(out)
+        return out
+
+    def _fake_export_editorial_layout(spec, out, **_k):
+        called.append("designcraft")
+        out = Path(out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"%PDF-1.4\n1 0 obj<< /Font << >> >>\n%%EOF\n")
+        return out
+
+    monkeypatch.setattr("media_studio.photocraft.composite_thumbnail", _fake_composite_thumbnail)
     monkeypatch.setattr(
-        "media_studio.photocraft.composite_thumbnail",
-        lambda _spec, out, **_k: called.append("photocraft") or Path(out),
-    )
-    monkeypatch.setattr(
-        "media_studio.designcraft.export_editorial_layout",
-        lambda _spec, out, **_k: called.append("designcraft") or Path(out),
+        "media_studio.designcraft.export_editorial_layout", _fake_export_editorial_layout
     )
     monkeypatch.setattr(
         "media_studio.materialcraft.synthesize_pbr_material",

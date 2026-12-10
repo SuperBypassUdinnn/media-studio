@@ -29,15 +29,27 @@ from media_studio import (
     effectcraft,
     effectcraft_3d,
     effectcraft_svg,
+    figcraft,
     html_motion,
     promo_audio,
     promo_music_sfx,
     stage_3d,
     svg_acquire,
+    vectorcraft,
+)
+from media_studio.effectcraft_scene_helpers import (
+    normalize_figcraft_layer,
+    normalize_vectorcraft_layers,
 )
 from media_studio.library import LIBRARY_ROOT, search_assets
 from media_studio.manifest import Project
 from media_studio.promo import PromoBeat, PromoError
+from media_studio.promo_planner import BEAT_CAMERA_CHOREOGRAPHY
+
+# Legacy moves plus every choreography matrix value are recognized camera targets.
+_KNOWN_CAMERA_MOVES = frozenset(
+    {"dolly", "pan", "orbit", "dof", "orbit_dolly", *BEAT_CAMERA_CHOREOGRAPHY.values()}
+)
 
 logger = logging.getLogger(__name__)
 
@@ -290,6 +302,8 @@ def _render_beat_layers(
     failures: list[str] = []
 
     camera_move = getattr(beat, "camera_move", None) or "orbit_dolly"
+    if camera_move not in _KNOWN_CAMERA_MOVES:
+        camera_move = "orbit_dolly"
     raw_card_3d = getattr(beat, "card_3d", False)
     card_3d = raw_card_3d if isinstance(raw_card_3d, dict) and raw_card_3d else None
 
@@ -357,6 +371,62 @@ def _render_beat_layers(
             logger.warning("Blender stage 3D render failed for beat %d: %s", beat_index, exc)
             failures.append(f"beat {beat_index}: Blender stage failed: {exc}")
 
+    elif (fig_spec := normalize_figcraft_layer(beat, project)) is not None:
+        try:
+            from media_studio import effectcraft_scene
+
+            fig_png = figcraft.materialize_scene_layer(
+                fig_spec,
+                scratch,
+                width=out_w,
+                height=out_h,
+                base_dir=project.root,
+                index=beat_index,
+            )
+            if fig_png.is_file():
+                fig_dpr = float(fig_spec.get("dpr", fig_spec.get("render_scale", 2.0)))
+                inv_pct = round(100.0 / max(0.25, fig_dpr), 3)
+                fig_scene: dict[str, Any] = {
+                    "stage": {"transparent": True},
+                    "camera": {
+                        "pos": {"start": [0.5, 0.5, -1420.0], "end": [0.5, 0.5, -1260.0]},
+                    },
+                    "layers": [
+                        {
+                            "type": "card",
+                            "name": f"figcraft_{beat_index:02d}",
+                            "path": str(fig_png),
+                            "self_lit": True,
+                            "scale": [inv_pct, inv_pct, 100.0],
+                            "animate": {
+                                "pos": {
+                                    "start": [0.5, 0.53, -120.0],
+                                    "end": [0.5, 0.5, 0.0],
+                                    "ease": "speed_ramp",
+                                },
+                                "rotationY": {"start": 10.0, "end": 0.0, "ease": "expo_out"},
+                            },
+                        }
+                    ],
+                }
+                fig_mov = scratch / f"{prefix}-v2_figcraft.mov"
+                v2_path = effectcraft_scene.render_custom_scene(
+                    fig_scene,
+                    fig_mov,
+                    width=out_w,
+                    height=out_h,
+                    duration=b_dur,
+                    fps=float(fps),
+                    transparent=True,
+                    base_dir=project.root,
+                )
+                has_v2_card_or_mesh = True
+            else:
+                failures.append(f"beat {beat_index}: FigCraft card was not written")
+        except Exception as exc:
+            logger.warning("FigCraft card render failed for beat %d: %s", beat_index, exc)
+            failures.append(f"beat {beat_index}: FigCraft card failed: {exc}")
+
     elif getattr(beat, "template", None):
         card_mov = scratch / f"{prefix}-card_motion.mov"
         try:
@@ -381,10 +451,12 @@ def _render_beat_layers(
             logger.warning("UI card 3D render failed for beat %d: %s", beat_index, exc)
             failures.append(f"beat {beat_index}: UI card render failed: {exc}")
 
-    # 2. SVG acquisition & vector assembly rendering (all declared queries)
+    # 2. SVG acquisition, VectorCraft authoring, & vector assembly rendering
     svg_queries = list(getattr(beat, "svg_queries", ()) or ())
+    vec_specs = normalize_vectorcraft_layers(beat, accent_color)
     svg_target = "v3" if has_v2_card_or_mesh else "v2"
     svg_movs: list[Path] = []
+    total_vectors = len(svg_queries) + len(vec_specs)
     for svg_index, query in enumerate(svg_queries):
         try:
             svg_res = svg_acquire.acquire_svg_asset(
@@ -392,7 +464,7 @@ def _render_beat_layers(
             )
             if svg_res and svg_res.path.suffix.lower() == ".svg":
                 svg_markup = svg_res.path.read_text(encoding="utf-8")
-                if len(svg_queries) == 1:
+                if total_vectors == 1:
                     svg_out = scratch / f"{prefix}-{svg_target}_svg.mov"
                 else:
                     svg_out = scratch / f"{prefix}-svg{svg_index}_layer.mov"
@@ -418,6 +490,40 @@ def _render_beat_layers(
                 "SVG acquire/render failed for beat %d query %r: %s", beat_index, query, exc
             )
             failures.append(f"beat {beat_index}: SVG {query!r} failed: {exc}")
+
+    for vec_index, vec_spec in enumerate(vec_specs):
+        try:
+            svg_markup = vectorcraft.materialize_scene_svg(
+                vec_spec,
+                scratch / f"{prefix}-vec{vec_index}",
+                width=out_w,
+                height=out_h,
+                base_dir=project.root,
+                index=vec_index,
+            )
+            if total_vectors == 1:
+                vec_out = scratch / f"{prefix}-{svg_target}_vectorcraft.mov"
+            else:
+                vec_out = scratch / f"{prefix}-vec{vec_index}_layer.mov"
+            svg_movs.append(
+                effectcraft_svg.render_svg_assembly_comp(
+                    svg_markup,
+                    output=vec_out,
+                    duration=b_dur,
+                    width=out_w,
+                    height=out_h,
+                    fps=float(fps),
+                    front_color=str(vec_spec.get("front_color") or accent_color),
+                    extrusion=bool(vec_spec.get("extrusion", False)),
+                    preserve_shape_colors=bool(vec_spec.get("preserve_shape_colors", True)),
+                    render_fps=float(fps),
+                )
+            )
+        except Exception as exc:
+            logger.warning(
+                "VectorCraft render failed for beat %d item %d: %s", beat_index, vec_index, exc
+            )
+            failures.append(f"beat {beat_index}: VectorCraft failed: {exc}")
 
     svg_mov: Path | None = None
     if len(svg_movs) == 1:

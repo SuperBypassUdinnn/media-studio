@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import os
 import subprocess
+import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -278,6 +280,26 @@ def escape(text: str) -> str:
     )
 
 
+@contextmanager
+def _inkscape_environment(base: dict[str, str] | None = None):
+    """Isolated per-call Inkscape environment.
+
+    Clears ``DBUS_SESSION_BUS_ADDRESS`` so each Inkscape process starts its own
+    private session bus (avoiding ``Gio::DBus::Error`` / SIGABRT under parallel
+    load), and gives each call ephemeral ``XDG_CONFIG_HOME`` / ``XDG_CACHE_HOME``
+    directories so parallel runs cannot collide on shared user state. The temp
+    directories are torn down when the context exits, after the synchronous
+    Inkscape process has finished.
+    """
+
+    env = dict(base or os.environ)
+    env["DBUS_SESSION_BUS_ADDRESS"] = ""
+    with tempfile.TemporaryDirectory(prefix="inkscape-env-") as tmp:
+        env["XDG_CONFIG_HOME"] = str(Path(tmp) / "config")
+        env["XDG_CACHE_HOME"] = str(Path(tmp) / "cache")
+        yield env
+
+
 def run_inkscape(
     arguments: list[str],
     *,
@@ -286,25 +308,28 @@ def run_inkscape(
 ) -> subprocess.CompletedProcess[str]:
     """Run one Inkscape export and retry once when the process dies during startup.
 
-    Inkscape aborts intermittently under parallel load: a ``Gio::DBus::Error`` escapes as
-    SIGABRT before any export work happens, and a second attempt on a fresh process
-    succeeds. Only that transient crash is retried; a real error (bad SVG, bad flags)
-    fails fast without a second run.
+    Inkscape aborts intermittently under parallel load: a ``Gio::DBus::Error``
+    escapes as SIGABRT (exit 134) before any export work happens, and a second
+    attempt on a fresh isolated process succeeds. Only that transient crash is
+    retried; a real error (bad SVG, bad flags) fails fast without a second run.
+    Each attempt runs in an isolated environment (see ``_inkscape_environment``).
     """
 
     last: subprocess.CompletedProcess[str] | None = None
     for _attempt in range(2):
-        completed = subprocess.run(
-            ["inkscape", *arguments],
-            capture_output=True,
-            text=True,
-            check=False,
-            env=environment,
-        )
+        with _inkscape_environment(environment) as env:
+            completed = subprocess.run(
+                ["inkscape", *arguments],
+                capture_output=True,
+                text=True,
+                check=False,
+                env=env,
+            )
         if completed.returncode == 0 and destination.is_file():
             return completed
         last = completed
-        if "Gio::DBus::Error" not in (completed.stderr or ""):
+        stderr = completed.stderr or ""
+        if "Gio::DBus::Error" not in stderr and completed.returncode != 134:
             break
     assert last is not None
     return last

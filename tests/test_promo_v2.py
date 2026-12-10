@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from dataclasses import replace
@@ -13,6 +14,7 @@ import yaml
 
 from media_studio import promo_critique_checks
 from media_studio.cli import main
+from media_studio.critique import VISION_RUBRIC_AXES, evaluate_vision_critique
 from media_studio.manifest import Project, load_project
 from media_studio.promo import (
     PromoBeat,
@@ -40,6 +42,14 @@ NEEDS_RENDER_ENGINES = pytest.mark.skipif(
     ),
     reason="full promo render needs filmcraft-cli and effectcraft-cli",
 )
+
+
+def test_evaluate_vision_critique_accepts_ok_without_passed() -> None:
+    scores = {axis: 4 for axis in VISION_RUBRIC_AXES}
+    assert evaluate_vision_critique({"ok": True, "scores": scores}) is True
+    assert evaluate_vision_critique({"passed": True, "scores": scores}) is True
+    assert evaluate_vision_critique({"ok": False, "scores": scores}) is False
+    assert evaluate_vision_critique({}) is False
 
 
 def _make_v2_project(tmp_path: Path, slug: str = "v2-demo") -> Path:
@@ -1243,7 +1253,10 @@ def test_render_promo_v2_caches_custom_scene_and_persists_ecproj_and_qc_telemetr
     )
     monkeypatch.setattr(
         "media_studio.promo_v2.export_promo_v2_fcproj",
-        lambda _fc, out_mp4, **_kw: Path(out_mp4).write_bytes(b"h264-bt709-mp4") or Path(out_mp4),
+        lambda _fc, out_mp4, **_kw: (
+            Path(out_mp4).write_bytes(b"h264-bt709-mp4") or Path(out_mp4),
+            "gpu",
+        ),
     )
     monkeypatch.setattr(
         "media_studio.promo_v2._needs_bt709_reencode",
@@ -1314,3 +1327,543 @@ def test_render_promo_v2_caches_custom_scene_and_persists_ecproj_and_qc_telemetr
     deliv_qc = qc["deliverables"]["master-16x9"]
     assert deliv_qc["engine_version"]
     assert deliv_qc["render_path"] == "gpu"
+
+
+def test_plan_promo_v2_assigns_choreography_camera_move(tmp_path: Path) -> None:
+    """composer v2 assigns each beat's camera_move from BEAT_CAMERA_CHOREOGRAPHY."""
+    from media_studio.manifest import Brand, Budget, Project
+    from media_studio.promo_planner import BEAT_CAMERA_CHOREOGRAPHY, plan_promo
+
+    project = Project(
+        root=tmp_path / "proj",
+        slug="proj",
+        title="Proj",
+        status="draft",
+        deliverables=(),
+        brand=Brand(),
+        budget=Budget(),
+        assets={},
+        timeline=(),
+        video=None,
+        design=None,
+        effects=(),
+        raw={},
+    )
+
+    plan_v2 = plan_promo(
+        project,
+        script="Hook statement. Problem statement. Demo statement. Proof statement. CTA statement.",
+        composer="v2",
+    )
+    assert [b.camera_move for b in plan_v2.beats] == [
+        BEAT_CAMERA_CHOREOGRAPHY[b.kind] for b in plan_v2.beats
+    ]
+    assert plan_v2.beats[0].camera_move == "snap_zoom"
+    assert plan_v2.beats[1].camera_move == "lateral_glide"
+    assert plan_v2.beats[2].camera_move == "locked_drift"
+    assert plan_v2.beats[3].camera_move == "crane_rise"
+    assert plan_v2.beats[4].camera_move == "calm_settle"
+
+    # composer v1 leaves camera_move unset
+    plan_v1 = plan_promo(
+        project,
+        script="Hook statement. Problem statement. Demo statement. Proof statement. CTA statement.",
+        composer="v1",
+    )
+    assert all(b.camera_move is None for b in plan_v1.beats)
+
+
+def test_camera_move_target_returns_distinct_non_diagonal_vectors() -> None:
+    """Each named choreography move yields a distinct, non-diagonal target vector."""
+    from media_studio import effectcraft_3d
+
+    moves = ("snap_zoom", "lateral_glide", "center_push", "calm_settle")
+    results = [effectcraft_3d._camera_move_target(m, 960.0, 540.0) for m in moves]
+    positions = [pos for pos, _ori in results]
+    assert len({tuple(p) for p in positions}) == len(moves)
+    # snap_zoom: strong Z push-in, no lateral drift (cx, cy preserved)
+    assert effectcraft_3d._camera_move_target("snap_zoom", 960.0, 540.0)[0][:2] == [
+        960.0,
+        540.0,
+    ]
+    # lateral_glide: clean X slide with counter-tilt (orientation Y nonzero)
+    _, ori = effectcraft_3d._camera_move_target("lateral_glide", 960.0, 540.0)
+    assert ori[1] != 0.0
+
+
+def test_render_promo_v2_dispatches_direct_figcraft_and_vectorcraft_beats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Standard non-scene PromoBeat.figcraft and PromoBeat.vectorcraft wire through promo_v2."""
+    from PIL import Image
+
+    from media_studio.promo import compute_beat_cache_key
+
+    root = _make_v2_project(tmp_path)
+    project = load_project(root)
+    fig_png = tmp_path / "figcraft_card.png"
+    Image.new("RGBA", (640, 400), (15, 23, 42, 255)).save(fig_png)
+
+    beat0 = PromoBeat(
+        kind="feature",
+        text="Branded FigCraft Card",
+        duration=2.0,
+        figcraft={"subtitle": "SaaS UI", "theme": "dark"},
+        vectorcraft={"portal_preset": "sparkle", "extrusion": True},
+    )
+    beat1 = PromoBeat(
+        kind="cta",
+        text="Portal Vector Only",
+        duration=2.0,
+        vectorcraft="ring",
+    )
+    restored = PromoBeat.from_dict(beat0.to_dict())
+    assert restored.figcraft == beat0.figcraft
+    assert restored.vectorcraft == beat0.vectorcraft
+    assert compute_beat_cache_key(
+        project, beat0, 0, aspect="16:9", fps=30
+    ) != compute_beat_cache_key(
+        project,
+        replace(beat0, figcraft={"subtitle": "Updated UI", "theme": "light"}),
+        0,
+        aspect="16:9",
+        fps=30,
+    )
+
+    plan = PromoPlan(
+        project_slug=project.slug,
+        aspects=("16:9",),
+        script="Branded FigCraft Card. Portal Vector Only.",
+        beats=(beat0, beat1),
+        estimated_gen_calls=0,
+        references=(),
+        total_duration=4.0,
+        audio_mode="bgm-only",
+        composer="v2",
+        snap_to_music=False,
+    )
+
+    fig_layers: list[dict[str, object]] = []
+    vec_layers: list[dict[str, object]] = []
+    captured_media: list[list[object]] = []
+
+    def _fake_fig(layer, _scratch, **_kw):
+        fig_layers.append(dict(layer))
+        return fig_png
+
+    def _fake_vec(layer, vec_scratch, **_kw):
+        beat_no = int(re.search(r"-b(\d{2})-", Path(vec_scratch).name).group(1))
+        vec_layers.append((beat_no, dict(layer)))
+        return (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+            '<circle cx="50" cy="50" r="40" fill="#38BDF8"/></svg>'
+        )
+
+    def _mock_video(output: Path, color: str = "purple") -> Path:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "lavfi", "-i", f"color=c={color}:s=320x240:d=1.0", str(output)],
+            check=True,
+            capture_output=True,
+        )
+        return output
+
+    fig_scenes: list[tuple[dict[str, object], bool]] = []
+
+    def _fake_custom_scene(scene_spec, output, *, transparent=False, **_kw):
+        fig_scenes.append((dict(scene_spec), bool(transparent)))
+        return _mock_video(Path(output), "navy")
+
+    monkeypatch.setattr("media_studio.figcraft.materialize_scene_layer", _fake_fig)
+    monkeypatch.setattr("media_studio.vectorcraft.materialize_scene_svg", _fake_vec)
+    monkeypatch.setattr(
+        "media_studio.promo_backdrop.render_motion_backdrop",
+        lambda out, **_kw: Path(out).write_bytes(b"bg-mp4") or Path(out),
+    )
+    monkeypatch.setattr(
+        "media_studio.effectcraft_scene.render_custom_scene",
+        _fake_custom_scene,
+    )
+    monkeypatch.setattr(
+        "media_studio.effectcraft_svg.render_svg_assembly_comp",
+        lambda _svg, output, **_kw: _mock_video(Path(output), "cyan"),
+    )
+    monkeypatch.setattr(
+        "media_studio.promo_v2.build_promo_v2_fcproj",
+        lambda _s, out_fc, bm, _au, **_kw: (
+            captured_media.append(list(bm)) or Path(out_fc).write_text("{}") or Path(out_fc)
+        ),
+    )
+    monkeypatch.setattr(
+        "media_studio.promo_v2.export_promo_v2_fcproj",
+        lambda _fc, out_mp4, **_kw: Path(out_mp4).write_bytes(b"mp4") or Path(out_mp4),
+    )
+    monkeypatch.setattr(
+        "media_studio.video.encode_with_loudness",
+        lambda src, dst, **_kw: Path(dst).write_bytes(Path(src).read_bytes()) or None,
+    )
+    monkeypatch.setattr(
+        "media_studio.video.qc_report", lambda *_a, **_k: {"ok": True, "checks": {}}
+    )
+
+    res = render_promo_v2(
+        project, plan, auto=True, force=True, deliverables=("master-16x9",), fps=30
+    )
+    assert res.gated is False
+    assert len(fig_layers) == 1
+    assert fig_layers[0]["palette"]["accent"] == "#38BDF8"
+    assert fig_layers[0]["font_family"] == "Noto Sans"
+    assert len(fig_scenes) == 1
+    f_scene, f_transp = fig_scenes[0]
+    assert f_transp is True
+    assert f_scene["stage"] == {"transparent": True}
+    assert f_scene["layers"][0]["self_lit"] is True
+    assert f_scene["layers"][0]["scale"] == [50.0, 50.0, 100.0]
+    # Beat groups render concurrently (ThreadPoolExecutor), so the cross-beat
+    # materialize_scene_svg call order is not a contract; the final assembly
+    # order is preserved by pool.map. Assert the per-beat dispatch mapping.
+    assert len(vec_layers) == 2
+    vec_by_beat = dict(vec_layers)
+    assert sorted(vec_by_beat) == [0, 1]
+    assert vec_by_beat[0]["portal_preset"] == "sparkle"
+    assert vec_by_beat[1]["portal_preset"] == "ring"
+    assert all(v["fill"] == "#38BDF8" for v in vec_by_beat.values())
+    assert len(captured_media) == 1
+    b0, b1 = captured_media[0]
+    assert b0.overlay_path is not None and "v2_figcraft" in b0.overlay_path.name
+    assert b0.title_path is not None and "v3_vectorcraft" in b0.title_path.name
+    assert b1.overlay_path is not None and "v2_vectorcraft" in b1.overlay_path.name
+    assert b1.title_path is None
+
+    from media_studio.effectcraft_scene_helpers import normalize_figcraft_layer
+
+    empty_norm = normalize_figcraft_layer(
+        PromoBeat(kind="hook", text="Hi", duration=1.5, figcraft={}), project
+    )
+    assert empty_norm is not None and empty_norm["type"] == "figcraft"
+
+
+def test_storyboard_and_scene_enrichment_for_figcraft_and_vectorcraft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Brand defaults flow into beat.scene craft layers and storyboard previews figcraft."""
+    from PIL import Image
+
+    from media_studio.effectcraft_scene_helpers import enrich_scene_craft_layers
+    from media_studio.promo_storyboard import render_real_storyboard
+
+    root = _make_v2_project(tmp_path)
+    project = load_project(root)
+    enriched = enrich_scene_craft_layers(
+        {
+            "stage": {"background": "#0B1020"},
+            "layers": [
+                {"type": "figcraft", "title": "Card"},
+                {"type": "vectorcraft", "portal_preset": "sparkle"},
+            ],
+        },
+        project,
+    )
+    assert enriched["layers"][0]["palette"]["accent"] == "#38BDF8"
+    assert enriched["layers"][0]["font_family"] == "Noto Sans"
+    assert enriched["layers"][1]["fill"] == "#38BDF8"
+
+    fig_png = tmp_path / "sb_fig.png"
+    Image.new("RGBA", (400, 260), (56, 189, 248, 255)).save(fig_png)
+    monkeypatch.setattr("media_studio.figcraft.materialize_scene_layer", lambda *_a, **_k: fig_png)
+    monkeypatch.setattr(
+        "media_studio.promo_storyboard.render_motion_backdrop",
+        lambda out, **_kw: (
+            subprocess.run(
+                ["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=#0F172A:s=320x180:d=0.6", str(out)],
+                check=True,
+                capture_output=True,
+            )
+            or Path(out)
+        ),
+    )
+    sb_out = tmp_path / "storyboard.png"
+    plan = PromoPlan(
+        project_slug=project.slug,
+        aspects=("16:9",),
+        script="Card.",
+        beats=(PromoBeat(kind="demo", text="Card", duration=2.0, figcraft=True),),
+        estimated_gen_calls=0,
+        references=(),
+        total_duration=2.0,
+        composer="v2",
+    )
+    rendered = render_real_storyboard(project, plan, sb_out)
+    assert rendered.is_file() and rendered.stat().st_size > 1000
+
+
+def _write_fake_mp4(output: Path) -> None:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=320x240:d=1.0",
+            str(output),
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+
+def test_soundcraft_master_mounts_on_a2_with_audio_engine_soundcraft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A valid non-silent SoundCraft master rides on A2 and audio_engine="soundcraft"."""
+
+    root = _make_v2_project(tmp_path)
+    project = load_project(root)
+    plan = PromoPlan(
+        project_slug=project.slug,
+        aspects=("16:9",),
+        script="Hook. CTA.",
+        beats=(
+            PromoBeat(
+                kind="hook",
+                text="Hook",
+                duration=2.0,
+                scene={"stage": {"background": "#0B1020"}, "layers": []},
+            ),
+            PromoBeat(
+                kind="cta",
+                text="CTA",
+                duration=2.0,
+                scene={"stage": {"background": "#1E293B"}, "layers": []},
+            ),
+        ),
+        estimated_gen_calls=0,
+        references=(),
+        total_duration=4.0,
+        audio_mode="bgm-only",
+        composer="v2",
+        continuous_world=True,
+        snap_to_music=False,
+    )
+
+    master_wav = root / "out" / "promo" / "media" / "audio-soundcraft-master.wav"
+    master_wav.parent.mkdir(parents=True, exist_ok=True)
+    master_wav.write_bytes(b"RIFF....soundcraft-master")
+
+    seen: dict[str, object] = {}
+
+    def _fake_bounce(
+        spec,
+        *,
+        session_path=None,
+        master_wav_path=None,
+        stems_dir=None,
+        adapter=None,
+        fallback_master=None,
+    ):
+        seen["session_path"] = session_path
+        seen["stems_dir"] = stems_dir
+        seen["fallback_master"] = fallback_master
+        return master_wav_path, "soundcraft"
+
+    def _fake_world(specs, output, **_kw):
+        Path(output).parent.mkdir(parents=True, exist_ok=True)
+        Path(output).write_bytes(b"fake-world-mp4")
+        return Path(output)
+
+    def _fake_build_fcproj(_slug, out_fc, beat_media, audio_path, **_kw):
+        Path(out_fc).parent.mkdir(parents=True, exist_ok=True)
+        Path(out_fc).write_text("{}", encoding="utf-8")
+        seen["audio_path"] = audio_path
+        seen["vo_path"] = _kw.get("vo_path")
+        seen["sfx_path"] = _kw.get("sfx_path")
+        return Path(out_fc)
+
+    def _fake_export(_fc, out_mp4, **_kw):
+        _write_fake_mp4(Path(out_mp4))
+        return Path(out_mp4), "gpu"
+
+    monkeypatch.setattr("media_studio.promo_audio_stems.bounce_soundcraft_master", _fake_bounce)
+    monkeypatch.setattr("media_studio.effectcraft_scene_world.render_continuous_world", _fake_world)
+    monkeypatch.setattr("media_studio.promo_v2.build_promo_v2_fcproj", _fake_build_fcproj)
+    monkeypatch.setattr("media_studio.promo_v2.export_promo_v2_fcproj", _fake_export)
+    monkeypatch.setattr("media_studio.promo_v2._needs_bt709_reencode", lambda _p: False)
+    monkeypatch.setattr(
+        "media_studio.video.qc_report", lambda *_a, **_k: {"ok": True, "checks": {}}
+    )
+
+    res = render_promo_v2(
+        project, plan, auto=True, force=True, deliverables=("master-16x9",), fps=30
+    )
+    assert res.gated is False
+    assert seen["audio_path"] == master_wav
+    assert seen["vo_path"] is None
+    assert seen["sfx_path"] is None
+    meta = json.loads((root / "out" / "promo" / "promo-render-meta.json").read_text())
+    assert meta["audio_engine"] == "soundcraft"
+    assert meta["render_path"] == "gpu"
+
+
+def test_soundcraft_failure_falls_back_to_ffmpeg_with_audio_engine_ffmpeg(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A SoundCraft failure falls back to ffmpeg stems with audio_engine="ffmpeg"."""
+
+    root = _make_v2_project(tmp_path)
+    project = load_project(root)
+    plan = PromoPlan(
+        project_slug=project.slug,
+        aspects=("16:9",),
+        script="Hook. CTA.",
+        beats=(
+            PromoBeat(
+                kind="hook",
+                text="Hook",
+                duration=2.0,
+                scene={"stage": {"background": "#0B1020"}, "layers": []},
+            ),
+            PromoBeat(
+                kind="cta",
+                text="CTA",
+                duration=2.0,
+                scene={"stage": {"background": "#1E293B"}, "layers": []},
+            ),
+        ),
+        estimated_gen_calls=0,
+        references=(),
+        total_duration=4.0,
+        audio_mode="bgm-only",
+        composer="v2",
+        continuous_world=True,
+        snap_to_music=False,
+    )
+
+    import media_studio.soundcraft as soundcraft_mod
+
+    def _raise_bounce(*_a, **_k):
+        raise soundcraft_mod.SoundCraftError("bounce failed")
+
+    seen: dict[str, object] = {}
+
+    def _fake_world(specs, output, **_kw):
+        Path(output).parent.mkdir(parents=True, exist_ok=True)
+        Path(output).write_bytes(b"fake-world-mp4")
+        return Path(output)
+
+    def _fake_build_fcproj(_slug, out_fc, beat_media, audio_path, **_kw):
+        Path(out_fc).parent.mkdir(parents=True, exist_ok=True)
+        Path(out_fc).write_text("{}", encoding="utf-8")
+        seen["audio_path"] = audio_path
+        seen["vo_path"] = _kw.get("vo_path")
+        seen["sfx_path"] = _kw.get("sfx_path")
+        return Path(out_fc)
+
+    def _fake_export(_fc, out_mp4, **_kw):
+        _write_fake_mp4(Path(out_mp4))
+        return Path(out_mp4), "cpu"
+
+    monkeypatch.setattr("media_studio.promo_audio_stems.bounce_soundcraft_master", _raise_bounce)
+    monkeypatch.setattr("media_studio.effectcraft_scene_world.render_continuous_world", _fake_world)
+    monkeypatch.setattr("media_studio.promo_v2.build_promo_v2_fcproj", _fake_build_fcproj)
+    monkeypatch.setattr("media_studio.promo_v2.export_promo_v2_fcproj", _fake_export)
+    monkeypatch.setattr("media_studio.promo_v2._needs_bt709_reencode", lambda _p: False)
+    monkeypatch.setattr(
+        "media_studio.video.qc_report", lambda *_a, **_k: {"ok": True, "checks": {}}
+    )
+
+    res = render_promo_v2(
+        project, plan, auto=True, force=True, deliverables=("master-16x9",), fps=30
+    )
+    assert res.gated is False
+    assert seen["vo_path"] is None
+    assert seen["sfx_path"] is not None
+    assert seen["audio_path"] is not None and seen["audio_path"].name == "audio-bgm.wav"
+    meta = json.loads((root / "out" / "promo" / "promo-render-meta.json").read_text())
+    assert meta["audio_engine"] == "ffmpeg"
+    assert meta["render_path"] == "cpu"
+
+
+def test_render_path_propagates_into_qc_report_and_meta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The render_path from export_promo_v2_fcproj reaches qc_report and promo-render-meta.json."""
+
+    root = _make_v2_project(tmp_path)
+    project = load_project(root)
+    plan = PromoPlan(
+        project_slug=project.slug,
+        aspects=("16:9",),
+        script="Hook. CTA.",
+        beats=(
+            PromoBeat(
+                kind="hook",
+                text="Hook",
+                duration=2.0,
+                scene={"stage": {"background": "#0B1020"}, "layers": []},
+            ),
+            PromoBeat(
+                kind="cta",
+                text="CTA",
+                duration=2.0,
+                scene={"stage": {"background": "#1E293B"}, "layers": []},
+            ),
+        ),
+        estimated_gen_calls=0,
+        references=(),
+        total_duration=4.0,
+        audio_mode="bgm-only",
+        composer="v2",
+        continuous_world=True,
+        snap_to_music=False,
+    )
+
+    seen_qc: dict[str, object] = {}
+
+    def _fake_world(specs, output, **_kw):
+        Path(output).parent.mkdir(parents=True, exist_ok=True)
+        Path(output).write_bytes(b"fake-world-mp4")
+        return Path(output)
+
+    def _fake_build_fcproj(_slug, out_fc, beat_media, audio_path, **_kw):
+        Path(out_fc).parent.mkdir(parents=True, exist_ok=True)
+        Path(out_fc).write_text("{}", encoding="utf-8")
+        return Path(out_fc)
+
+    def _fake_export(_fc, out_mp4, **_kw):
+        _write_fake_mp4(Path(out_mp4))
+        return Path(out_mp4), "cpu"
+
+    def _fake_qc(
+        _deliv,
+        *,
+        expected_duration=None,
+        target_lufs=None,
+        engine=None,
+        render_path=None,
+        **_k,
+    ):
+        seen_qc["render_path"] = render_path
+        return {"ok": True, "checks": {}, "render_path": render_path}
+
+    monkeypatch.setattr(
+        "media_studio.promo_audio_stems.bounce_soundcraft_master",
+        lambda *a, **k: (None, "ffmpeg"),
+    )
+    monkeypatch.setattr("media_studio.effectcraft_scene_world.render_continuous_world", _fake_world)
+    monkeypatch.setattr("media_studio.promo_v2.build_promo_v2_fcproj", _fake_build_fcproj)
+    monkeypatch.setattr("media_studio.promo_v2.export_promo_v2_fcproj", _fake_export)
+    monkeypatch.setattr("media_studio.promo_v2._needs_bt709_reencode", lambda _p: False)
+    monkeypatch.setattr("media_studio.video.qc_report", _fake_qc)
+
+    res = render_promo_v2(
+        project, plan, auto=True, force=True, deliverables=("master-16x9",), fps=30
+    )
+    assert res.gated is False
+    assert seen_qc["render_path"] == "cpu"
+    meta = json.loads((root / "out" / "promo" / "promo-render-meta.json").read_text())
+    assert meta["render_path"] == "cpu"
