@@ -1,13 +1,19 @@
 """Pure design measurement and validation helpers.
 
-Extracted from ``src/media_studio/design.py`` so the design module stays under
-the 600-LOC modularity ceiling. Every function here is a pure measurement or
-manifest validation: it inspects colours, text geometry, Inkscape box queries,
-or the declared variant list, and reports problems without rendering anything.
+Purpose:
+    Measures WCAG colour contrast, minimum font size, Inkscape-queried text
+    overflow, and manifest validity for graphic design variants without
+    rendering or creating side effects.
 
-``design.py`` re-exports every name below through module-level proxy lookups, so
-existing tests and monkeypatch targets (for example ``media_studio.design.query_box``)
-keep working unchanged.
+Data & Logic Flow:
+    SVG markup / ``Project`` manifest -> pure XML & WCAG checks + isolated
+    Inkscape ``query_box`` -> problem lists, contact sheets, and variant checks
+    re-exported via ``media_studio.design`` proxy lookups.
+
+Key Components:
+    - ``contrast_ratio`` / ``check_contrast`` / ``check_min_font_size``
+    - ``query_box`` / ``check_overflow`` / ``check_variant``
+    - ``contact_sheet`` / ``validate_design``
 """
 
 from __future__ import annotations
