@@ -152,11 +152,11 @@ def build_ui_card_commands(spec: FigCraftCardSpec) -> list[dict[str, Any]]:
         for k, v in tokens.items()
     ]
     return [
-        _fc("page.setBackground", {"color": bg}),
         _fc("variable.createCollection", {"name": col, "modes": ["Light", "Dark"]}),
         *v_cmds,
-        _fc("node.create", frame),
         _fc("variable.setMode", {"collection": col, "mode": theme.capitalize()}),
+        _fc("page.setBackground", {"color": bg}),
+        _fc("node.create", frame),
     ]
 
 

@@ -404,8 +404,8 @@ def build_custom_scene_commands(
         cmds.append({"id": "layer.newLight", "params": lparams})
 
     cam_name = str(camera.get("name") or "SceneCam")
-    cam_pos = camera.get("position")
-    cam_poi = camera.get("poi")
+    cam_pos = camera.get("position") or camera.get("pos")
+    cam_poi = camera.get("poi") or camera.get("poi_norm")
 
     def _first_vec(val: Any) -> Any:
         if isinstance(val, list) and val and isinstance(val[0], dict):

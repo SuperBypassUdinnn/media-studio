@@ -520,3 +520,26 @@ def test_continuous_world_keeps_layer_local_key_times_with_start_offset(tmp_path
         if c["id"] == "layer.timing" and "w01_B" in (c["params"].get("layers") or [])
     ]
     assert timings and timings[0]["params"]["start"] == pytest.approx(2.0)
+
+
+def test_scale_anim_for_dpr_handles_static_numeric_vector() -> None:
+    from media_studio.effectcraft_scene_text import scale_anim_for_dpr
+
+    assert scale_anim_for_dpr([74, 74, 100], 2.0) == [37.0, 37.0, 100.0]
+
+
+def test_custom_scene_accepts_camera_pos_alias(tmp_path: Path) -> None:
+    spec = {
+        "stage": {"background": "#FFFFFF"},
+        "camera": {
+            "pos": {"start": [0.5, 0.5, -1350.0], "end": [0.5, 0.48, -1100.0]},
+            "poi_norm": {"start": [0.5, 0.5, 0.0], "end": [0.55, 0.45, 0.0]},
+        },
+        "layers": [{"type": "text", "name": "headline", "text": "Hi"}],
+    }
+    cmds = effectcraft_scene.build_custom_scene_commands(
+        spec, width=1920, height=1080, duration=2.0, fps=60.0, scratch=tmp_path / "s"
+    )
+    new_cam = next(c for c in cmds if c["id"] == "layer.newCamera")
+    assert new_cam["params"]["position"] == [960.0, 540.0, -1350.0]
+    assert new_cam["params"]["poi"] == [960.0, 540.0, 0.0]

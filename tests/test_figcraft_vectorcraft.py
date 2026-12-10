@@ -99,6 +99,20 @@ def test_build_ui_card_commands_maps_palette_to_light_dark_variables() -> None:
     assert light_mode["mode"] == "Light"
 
 
+def test_figcraft_opaque_card_creates_variables_before_background() -> None:
+    spec = FigCraftCardSpec(title="Opaque Card", transparent=False)
+    cmds = build_ui_card_commands(spec)
+    ordered = [(c["command"], c["params"]) for c in cmds]
+    collect_idx = next(
+        i for i, (cid, _) in enumerate(ordered) if cid == "variable.createCollection"
+    )
+    bg_idx = next(i for i, (cid, _) in enumerate(ordered) if cid == "page.setBackground")
+    set_mode_idx = next(i for i, (cid, _) in enumerate(ordered) if cid == "variable.setMode")
+    assert collect_idx < bg_idx
+    assert set_mode_idx < bg_idx
+    assert any(cid == "variable.create" for cid, _ in ordered)
+
+
 def test_build_ui_card_commands_validates_inputs() -> None:
     with pytest.raises(FigCraftError, match="theme"):
         build_ui_card_commands(FigCraftCardSpec(title="Bad", theme="sepia"))  # type: ignore[arg-type]

@@ -309,6 +309,34 @@ def test_specimen_sheet_renders_candidates_with_the_projects_words(tmp_path: Pat
     assert sheet.stat().st_size > 1000
 
 
+def test_query_box_isolates_dbus_and_retries_gio_abort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    svg_path = tmp_path / "card.svg"
+    svg_path.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+        '<rect id="safe" x="10" y="10" width="80" height="80"/></svg>',
+        encoding="utf-8",
+    )
+
+    calls: list[dict[str, object]] = []
+
+    def _fake_run(argv, *, env=None, **_kwargs):
+        calls.append({"argv": argv, "env": env or {}})
+        if len(calls) == 1:
+            return subprocess.CompletedProcess(
+                argv, 134, stdout="", stderr="Gio::DBus::Error: connection closed"
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout="10.0\n10.0\n80.0\n80.0\n", stderr="")
+
+    monkeypatch.setattr("subprocess.run", _fake_run)
+    box = design.query_box(svg_path, "safe")
+    assert box == (10.0, 10.0, 80.0, 80.0)
+    assert len(calls) == 2  # one retry on SIGABRT / Gio::DBus::Error
+    assert all(c["env"].get("DBUS_SESSION_BUS_ADDRESS") == "" for c in calls)
+    assert all("XDG_CONFIG_HOME" in c["env"] and "XDG_CACHE_HOME" in c["env"] for c in calls)
+
+
 def test_variant_image_cutout_composites_into_svg_and_png(tmp_path: Path) -> None:
     project = load_project(
         build_project(

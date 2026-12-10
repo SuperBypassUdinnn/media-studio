@@ -15,6 +15,7 @@ Key Components:
 from __future__ import annotations
 
 import io
+import logging
 import subprocess
 import tempfile
 import textwrap
@@ -32,6 +33,8 @@ from media_studio.promo_backdrop import (
     render_motion_backdrop,
     resolve_brand_logo,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _extract_mid_frame(video_path: Path, at_sec: float) -> Image.Image | None:
@@ -123,8 +126,8 @@ def _render_preview_frame_for_beat(
             )
             if sb_png.is_file():
                 return Image.open(sb_png).convert("RGBA")
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("custom scene preview failed for beat %s: %s", idx, exc)
 
     preview_dur = 0.6
     bg_clip = scratch / f"sb-bg-{idx}.mp4"

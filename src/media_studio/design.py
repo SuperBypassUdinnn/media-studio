@@ -16,7 +16,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from xml.etree import ElementTree
 
-from .fonts import escape, family_of, font_environment, run_inkscape
+from .fonts import (
+    _inkscape_environment,
+    escape,
+    family_of,
+    font_environment,
+    run_inkscape,
+)
 from .manifest import Project, VariantSpec
 
 TEMPLATE_DIRECTORY = "templates/design"
@@ -339,30 +345,43 @@ def check_min_font_size(svg_text: str, minimum: float = MIN_FONT_SIZE) -> list[s
 
 
 def query_box(svg_path: Path, element_id: str) -> tuple[float, float, float, float] | None:
-    """Inkscape's own bounding box for one element."""
+    """Inkscape's own bounding box for one element.
 
-    completed = subprocess.run(
-        [
-            "inkscape",
-            f"--query-id={element_id}",
-            "--query-x",
-            "--query-y",
-            "--query-width",
-            "--query-height",
-            str(svg_path),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    values = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
-    if completed.returncode != 0 or len(values) < 4:
-        return None
-    try:
-        x, y, width, height = (float(value) for value in values[:4])
-    except ValueError:
-        return None
-    return x, y, width, height
+    Runs in an isolated Inkscape environment (see ``_inkscape_environment``) and
+    retries once on a transient ``Gio::DBus::Error`` / SIGABRT (exit 134) crash.
+    """
+
+    arguments = [
+        "inkscape",
+        f"--query-id={element_id}",
+        "--query-x",
+        "--query-y",
+        "--query-width",
+        "--query-height",
+        str(svg_path),
+    ]
+    for _attempt in range(2):
+        with _inkscape_environment() as env:
+            completed = subprocess.run(
+                arguments,
+                capture_output=True,
+                text=True,
+                check=False,
+                env=env,
+            )
+        if completed.returncode == 0:
+            values = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
+            if len(values) >= 4:
+                try:
+                    x, y, width, height = (float(value) for value in values[:4])
+                except ValueError:
+                    return None
+                return x, y, width, height
+            return None
+        stderr = completed.stderr or ""
+        if "Gio::DBus::Error" not in stderr and completed.returncode != 134:
+            break
+    return None
 
 
 def check_overflow(svg_path: Path, svg_text: str, *, tolerance: float = 1.5) -> list[str]:

@@ -7,6 +7,7 @@ external engines where appropriate.
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 from pathlib import Path
 
@@ -537,3 +538,42 @@ def test_storyboard_scales_custom_scene_1_to_1_for_aspect(
     assert calls[0]["canonical_height"] == 1920
     assert calls[0]["width"] == 540
     assert calls[0]["height"] == 960
+
+
+def test_storyboard_logs_custom_scene_failure_without_silent_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog
+) -> None:
+    from media_studio import promo_storyboard
+
+    root = _make_project(tmp_path)
+    project = load_project(root)
+
+    def _failing_render_custom_scene_frame(*_args, **_kwargs) -> None:
+        raise RuntimeError("boom custom scene")
+
+    monkeypatch.setattr(
+        "media_studio.effectcraft_scene.render_custom_scene_frame",
+        _failing_render_custom_scene_frame,
+    )
+    plan = PromoPlan(
+        project_slug=project.slug,
+        aspects=("9:16",),
+        script="Hook.",
+        beats=(
+            PromoBeat(
+                kind="hook",
+                text="Hook.",
+                duration=2.5,
+                layout_zone="center",
+                scene={"stage": {"background": "#0B1020"}, "layers": []},
+            ),
+        ),
+        references=(),
+        estimated_gen_calls=0,
+        total_duration=2.5,
+    )
+    out = root / "out" / "promo" / "storyboard.png"
+    with caplog.at_level(logging.WARNING, logger="media_studio.promo_storyboard"):
+        promo_storyboard.render_real_storyboard(project, plan, out)
+    assert out.is_file()
+    assert any("custom scene preview failed" in record.getMessage() for record in caplog.records)
