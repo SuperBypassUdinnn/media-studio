@@ -97,6 +97,36 @@ def test_promo_beat_round_trips_custom_scene() -> None:
     assert restored.scene == beat.scene
 
 
+def test_build_custom_scene_commands_blender_3d_layer_imports_rendered_png(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import media_studio.effectcraft_scene as es
+
+    def fake_render(spec, output_png, *, width=1920, height=1080, matte_png=None) -> None:
+        Path(output_png).write_bytes(b"\x89PNG-rendered-dummy")
+
+    monkeypatch.setattr(es, "render_3d_stage_still", fake_render)
+
+    spec = {
+        "stage": {"background": "#080B11"},
+        "layers": [
+            {
+                "type": "blender_3d",
+                "preset": "curved-phone-ui",
+                "pos": [0.5, 0.5, 0],
+                "scale": [52, 52, 100],
+            }
+        ],
+    }
+    cmds = es.build_custom_scene_commands(
+        spec, width=1920, height=1080, duration=3.0, fps=60.0, scratch=tmp_path / "s"
+    )
+    import_cmds = [c for c in cmds if c["id"] == "file.import"]
+    assert len(import_cmds) == 1
+    assert import_cmds[0]["params"]["addToComp"] is True
+    assert "blender3d_00.png" in import_cmds[0]["params"]["paths"][0]
+
+
 @pytest.mark.skipif(shutil.which("effectcraft-cli") is None, reason="effectcraft-cli not installed")
 def test_live_render_custom_scene_frame_creates_png(tmp_path: Path) -> None:
     card = tmp_path / "ui_card.png"

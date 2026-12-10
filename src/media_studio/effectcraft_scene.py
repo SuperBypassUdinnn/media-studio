@@ -42,9 +42,22 @@ from media_studio.effectcraft_scene_text import (
     scale_anim_for_dpr,
     text_3d_and_animator_commands,
 )
+from media_studio.stage_3d import Stage3DSpec, render_3d_stage_still
+from media_studio.stage_3d_devices import DEVICE_RIG_PRESETS
 
 SUPPORTED_LAYER_TYPES = frozenset(
-    {"card", "image", "html_video", "svg", "text", "shape", "figcraft", "vectorcraft", "anicraft"}
+    {
+        "card",
+        "image",
+        "html_video",
+        "svg",
+        "text",
+        "shape",
+        "figcraft",
+        "vectorcraft",
+        "anicraft",
+        "blender_3d",
+    }
 )
 
 
@@ -219,6 +232,25 @@ def build_custom_scene_commands(
             if layer.get("font_style"):
                 text_params["style"] = str(layer["font_style"])
             cmds.append({"id": "layer.newText", "params": text_params})
+        elif ltype == "blender_3d":
+            dpr = 1.0
+            preset = str(layer.get("preset") or "curved-phone-ui")
+            if preset not in DEVICE_RIG_PRESETS:
+                continue
+            model_path = layer.get("model_path")
+            screen_texture_path = layer.get("screen_texture_path")
+            spec = Stage3DSpec(
+                model_path=Path(model_path) if model_path else None,
+                preset_geometry=preset,
+                screen_texture_path=Path(screen_texture_path) if screen_texture_path else None,
+                primary_color=str(layer.get("primary_color", "#080B11")),
+                accent_color=str(layer.get("accent_color", "#F59E0B")),
+                product_rotation_deg=float(layer.get("product_rotation_deg", 0.0)),
+            )
+            scratch_png = scratch_dir / f"blender3d_{idx:02d}.png"
+            render_3d_stage_still(spec, scratch_png, width=width, height=height)
+            name, card_cmds = import_media_file_commands(scratch_png, layer, scratch_dir, index=idx)
+            cmds.extend(card_cmds)
         else:
             continue
 
@@ -255,7 +287,6 @@ def build_custom_scene_commands(
                     name, layer, duration=duration, fps=fps, width=width, height=height
                 )
             )
-
         # Base static placement if not animated by transform/position
         animate = dict(layer.get("animate") or {})
         if "position" not in animate and "pos" not in animate:

@@ -1564,3 +1564,40 @@ def test_promo_plan_v2_schema_validation_and_cli(tmp_path: Path, capsys) -> None
     bad_file.write_text(json.dumps(bad_plan), encoding="utf-8")
     rc_bad = cli_main(["promo", "validate", str(bad_file)])
     assert rc_bad != 0
+
+
+def test_promo_plan_v2_schema_accepts_blender_3d_layer(tmp_path: Path) -> None:
+    from media_studio.promo_schema import validate_promo_plan_v2
+
+    valid_plan = {
+        "project_slug": "demo",
+        "aspects": ["16:9"],
+        "script": "Hook. CTA.",
+        "total_duration": 4.0,
+        "audio_mode": "bgm-only",
+        "promo_style": "motion",
+        "composer": "v2",
+        "continuous_world": True,
+        "sfx_profile": "minimal-saas",
+        "snap_to_music": False,
+        "beat_grid": [0.0, 2.0],
+        "beats": [
+            {
+                "kind": "hook",
+                "text": "Hook",
+                "duration": 2.0,
+                "scene": {
+                    "stage": {"background": "#0B1020"},
+                    "layers": [
+                        {
+                            "type": "blender_3d",
+                            "preset": "curved-phone-ui",
+                            "pos": [0.5, 0.5, 0],
+                            "scale": [52, 52, 100],
+                        }
+                    ],
+                },
+            }
+        ],
+    }
+    assert validate_promo_plan_v2(valid_plan) == []

@@ -190,6 +190,25 @@ for anim_target in (cam_obj, root_obj):
                     kf.easing = 'EASE_IN_OUT'
 """
 
+    bokeh_snippet = ""
+    if spec.preset_geometry == "luxury-perfume-flacon":
+        bokeh_snippet = """
+for i in range(7):
+    t_ratio = i / 6.0
+    bx, by = 1.4 + t_ratio * 4.8, 7.5 + t_ratio * 5.0
+    bz = 0.95 + t_ratio * 3.2
+    for sign in (-1.0, 1.0):
+        loc = (sign * bx, by, bz)
+        bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3, radius=0.26, location=loc)
+        bpy.context.active_object.data.materials.append(bokeh_mat)
+
+for h_x in (-4.8, -3.4, -2.0, 2.0, 3.4, 4.8):
+    bpy.ops.mesh.primitive_ico_sphere_add(
+        subdivisions=3, radius=0.18, location=(h_x, 8.0, 0.35)
+    )
+    bpy.context.active_object.data.materials.append(bokeh_mat)
+"""
+
     return f"""\
 import bpy
 import math
@@ -198,9 +217,21 @@ from pathlib import Path
 # Reset scene
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
-scene.render.engine = 'BLENDER_EEVEE'
-if hasattr(scene, 'eevee') and hasattr(scene.eevee, 'taa_render_samples'):
-    scene.eevee.taa_render_samples = 32
+if {spec.preset_geometry in DEVICE_RIG_PRESETS}:
+    # Cycles GPU device-rig path (curved-phone-ui, glass-laptop-slab, refractive-lens-orbs).
+    scene.render.engine = 'CYCLES'
+    scene.cycles.samples = 48
+    scene.cycles.use_denoising = False
+    try:
+        bpy.context.preferences.addons['cycles'].preferences.compute_device_type = 'CUDA'
+        scene.cycles.device = 'GPU'
+    except Exception:
+        scene.cycles.device = 'CPU'
+    scene.render.film_transparent = True
+else:
+    scene.render.engine = 'BLENDER_EEVEE'
+    if hasattr(scene, 'eevee') and hasattr(scene.eevee, 'taa_render_samples'):
+        scene.eevee.taa_render_samples = 32
 scene.render.fps = 60
 scene.render.use_motion_blur = {spec.motion_blur}
 scene.render.motion_blur_shutter = 0.5  # 180-degree shutter motion blur
@@ -287,18 +318,7 @@ floor = bpy.context.active_object
 floor.name = "ReflectiveFloor"
 floor.data.materials.append(floor_mat)
 
-for i in range(7):
-    t_ratio = i / 6.0
-    bx, by = 1.4 + t_ratio * 4.8, 7.5 + t_ratio * 5.0
-    bz = 0.95 + t_ratio * 3.2
-    for sign in (-1.0, 1.0):
-        loc = (sign * bx, by, bz)
-        bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3, radius=0.26, location=loc)
-        bpy.context.active_object.data.materials.append(bokeh_mat)
-
-for h_x in (-4.8, -3.4, -2.0, 2.0, 3.4, 4.8):
-    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3, radius=0.18, location=(h_x, 8.0, 0.35))
-    bpy.context.active_object.data.materials.append(bokeh_mat)
+{bokeh_snippet}
 
 # 4. Product Assembly Root (Synchronizes 3D rotation of product, plaque, and 3D text)
 {product_geometry_snippet}
@@ -450,12 +470,19 @@ def render_3d_stage_still(
     """Render one 3D stage hero still frame using Blender headless."""
     output_png = Path(output_png)
     output_png.parent.mkdir(parents=True, exist_ok=True)
+    png_settings = ""
+    if spec.preset_geometry in DEVICE_RIG_PRESETS:
+        png_settings = (
+            "scene.render.image_settings.file_format = 'PNG'\n"
+            "scene.render.image_settings.color_mode = 'RGBA'\n"
+        )
     script = (
         build_blender_stage_script(spec)
         + f"""
 scene.render.resolution_x = {width}
 scene.render.resolution_y = {height}
 scene.render.filepath = "{output_png!s}"
+{png_settings}
 bpy.ops.render.render(write_still=True)
 """
     )

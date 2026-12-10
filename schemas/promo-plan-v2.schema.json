@@ -114,7 +114,8 @@
                         "html_video",
                         "svg",
                         "shape",
-                        "text"
+                        "text",
+                        "blender_3d"
                       ]
                     },
                     "name": {"type": "string"},

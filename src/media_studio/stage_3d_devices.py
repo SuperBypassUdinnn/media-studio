@@ -59,7 +59,7 @@ if bsdf_scr:
         tex_coord = s_nodes.new("ShaderNodeTexCoord")
         tex_node = s_nodes.new("ShaderNodeTexImage")
         tex_node.image = bpy.data.images.load(_tex_path)
-        s_links.new(tex_coord.outputs['UV'], tex_node.inputs['Vector'])
+        s_links.new(tex_coord.outputs['Generated'], tex_node.inputs['Vector'])
         s_links.new(tex_node.outputs['Color'], bsdf_scr.inputs['Base Color'])
         if 'Emission Color' in bsdf_scr.inputs:
             s_links.new(tex_node.outputs['Color'], bsdf_scr.inputs['Emission Color'])
@@ -103,7 +103,7 @@ c_bev.width = 0.025
 c_bev.segments = 5
 c_bend = chassis.modifiers.new("CurvedEdge", type='SIMPLE_DEFORM')
 c_bend.deform_method = 'BEND'
-c_bend.deform_axis = 'Z'
+c_bend.deform_axis = 'X'
 c_bend.angle = math.radians(12.0)
 chassis.parent = root_obj
 hero_obj = chassis
@@ -121,7 +121,7 @@ s_sub.levels = 3
 s_sub.render_levels = 3
 s_bend = screen.modifiers.new("CurvedEdge", type='SIMPLE_DEFORM')
 s_bend.deform_method = 'BEND'
-s_bend.deform_axis = 'Z'
+s_bend.deform_axis = 'X'
 s_bend.angle = math.radians(12.0)
 screen.parent = root_obj
 
@@ -132,7 +132,7 @@ glass.scale = (0.54, 0.006, 1.12)
 glass.data.materials.append(glass_mat)
 g_bend = glass.modifiers.new("CurvedEdge", type='SIMPLE_DEFORM')
 g_bend.deform_method = 'BEND'
-g_bend.deform_axis = 'Z'
+g_bend.deform_axis = 'X'
 g_bend.angle = math.radians(12.0)
 glass.parent = root_obj
 """

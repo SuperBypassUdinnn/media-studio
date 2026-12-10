@@ -8,6 +8,7 @@ import pytest
 
 from media_studio import effectcraft_3d, effectcraft_svg
 from media_studio.effectcraft import EFFECTCRAFT, EffectCraftRunner
+from media_studio.stage_3d import Stage3DSpec, build_blender_stage_script
 
 
 def test_sample_spring_3d_overshoots_and_settles():
@@ -553,3 +554,20 @@ def test_reading_hold_calibration_accepts_brief_pause_rejects_frozen(tmp_path, m
     assert contig_b > 0.35
     assert total_b > 0.25
     assert any(d["category"] == "motion" and d["severity"] == "error" for d in defects_b)
+
+
+def test_build_blender_stage_script_device_rig_uses_cycles_gpu_and_no_perfume_bokeh():
+    spec = Stage3DSpec(model_path=None, preset_geometry="curved-phone-ui")
+    script = build_blender_stage_script(spec)
+    assert "scene.render.engine = 'CYCLES'" in script
+    assert "scene.render.film_transparent = True" in script
+    assert "deform_axis = 'X'" in script
+    assert "bpy.ops.mesh.primitive_ico_sphere_add" not in script
+
+
+def test_build_blender_stage_script_luxury_flacon_preserves_eevee_and_bokeh():
+    spec = Stage3DSpec(model_path=None, preset_geometry="luxury-perfume-flacon")
+    script = build_blender_stage_script(spec)
+    assert "scene.render.engine = 'BLENDER_EEVEE'" in script
+    assert "bpy.ops.mesh.primitive_ico_sphere_add" in script
+    assert "WarmBokeh" in script

@@ -9,6 +9,9 @@
 - **UI & Vector Engines:** `FigCraft 0.19.0+`, `VectorCraft 0.25.2+`, Playwright/Chromium HTML motion, Inkscape/ImageMagick (`svg_kit`)
 - **HTML motion:** transparent renders encode ProRes 4444 (`prores_ks`, `yuva444p10le`/`yuva444p12le` depending on ffmpeg profile-derived bit depth, `-vendor apl0`); opaque renders use libx264 `yuv420p` main profile.
 - **3D Engine:** Blender `5.3.0` (`Cycles`/`EEVEE`, GPU-accelerated), `gltf-transform`, `trimesh`, `MaterialCraft`, `TextureCraft`
+  - Device rigs (`curved-phone-ui`, `glass-laptop-slab`, `refractive-lens-orbs`) render under `CYCLES` with 48 samples, denoising off, CUDA device preference with CPU fallback, and RGBA transparent film output; the amber perfume bokeh corridor is gated to `luxury-perfume-flacon` only.
+  - `curved-phone-ui` bends on the `X` axis (chassis, screen, cover glass) with `Subdiv`/`Bevel` modifiers and binds its UI screen texture via `ShaderNodeTexCoord.outputs['Generated']`.
+  - `effectcraft_scene.build_custom_scene_commands` supports a `type: "blender_3d"` layer (optional `preset`, `screen_texture_path`, `model_path`, `primary_color`, `accent_color`, `product_rotation_deg`) that renders a still via `stage_3d.render_3d_stage_still` and imports the PNG through `import_media_file_commands`.
 - **Verification Stack:** `submodules/media-mcp` (FastMCP stdio server) + `Dual-Gate Critic` (`critique.py`, `promo_qc.py`, `promo_critique_checks.py`)
 
 ## 2. High-Level Component Topology
